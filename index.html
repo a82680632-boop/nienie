@@ -1,0 +1,1286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#c9a77c">
+<title>电子捏捏</title>
+<meta name="claude:search" content="A tap-to-squish stress toy: tap a realistic salted duck egg or roasted sweet potato and it cracks open where you tap, with flying shell bits, oozing oil, steam and crunchy sounds. After 15 taps it turns to mash and the next one appears. Also known as 电子捏捏, digital squishy, ASMR fidget toy.">
+<style>
+  :root { --ink: #3b1d0e; --cream: #fff8ec; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #c9a77c;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+  .txt {
+    position: fixed; left: 0; right: 0; text-align: center; pointer-events: none;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 900; color: var(--cream); letter-spacing: 1px;
+    -webkit-text-stroke: 0.09em var(--ink); paint-order: stroke fill;
+    text-shadow: 0 0.06em 0 var(--ink), 0 0.12em 0.3em rgba(0,0,0,.35);
+  }
+  #title { top: 9vh; font-size: clamp(34px, 11vw, 60px); transition: opacity .35s ease, transform .35s ease; }
+  #title small { display: block; font-size: .5em; margin-top: .15em; }
+  #title.hide { opacity: 0; transform: scale(.9) translateY(-8px); }
+  #cap { top: 6vh; opacity: 0; transform: scale(.6); }
+  #cap.show { animation: pop .45s cubic-bezier(.2,1.6,.4,1) forwards; }
+  #cap.out { opacity: 0; transition: opacity .2s; }
+  #cap > div { -webkit-text-stroke: .09em var(--ink); }
+  #cap .l1 { font-size: clamp(30px, 9.5vw, 54px); }
+  #cap .l1 b { font-size: 1.45em; font-style: italic; }
+  #cap .l2 { font-size: clamp(20px, 6vw, 34px); margin-top: .25em; }
+  #cap .l3 { font-size: clamp(15px, 4.4vw, 24px); margin-top: .5em; opacity: .95; }
+  body.sim * { transition: none !important; animation-duration: 0s !important; }
+  @keyframes pop { to { opacity: 1; transform: scale(1); } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="title" class="txt"></div>
+<div id="cap" class="txt"><div class="l1"></div><div class="l2" id="joke"></div><div class="l3">点一下，换一个</div></div>
+<script>
+(() => {
+'use strict';
+
+// ───────────────────────── config ─────────────────────────
+const Q = new URLSearchParams(location.search);
+const AUTO = +(Q.get('auto') || window.AUTO_TAPS || 0);   // ?auto=N : auto-tap N times (testing / demo)
+const SHOW_DOTS = Q.has('dot');                            // ?dot : show where fingers land (for screen recording)
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+const TAPS_TO_MASH = 15;
+const SIM = Q.has('sim');                          // ?sim=N : deterministic headless test, N taps on a simulated clock
+let simNow = 0; const simQ = [];
+const clock = () => SIM ? simNow : performance.now();
+function later(ms, fn) { if (SIM) simQ.push({ t: simNow + ms, fn }); else setTimeout(fn, ms); }
+
+const POTATO_CRACK = { r: [0.085, 0.118], grow: 0.5, shadow: 'rgba(15,5,2,0.55)', band: [1.10, 1.2], streaks: 30,
+  cracks: [2, 4], crackLen: [0.35, 0.8], crackCol: 'rgba(10,4,2,0.75)', rings: 0, shards: [1, 3], specks: 'rgba(25,10,5,', 
+  gloss: 'rgba(255,245,215,0.38)', dent: 'rgba(90,25,0,0.22)', bits: true };
+const SHELL_CRACK = { r: [0.07, 0.095], grow: 0.6, shadow: 'rgba(70,75,65,0.18)', band: [1.05, 1.11], streaks: 0,
+  cracks: [6, 10], crackLen: [0.58, 1.6], crackCol: 'rgba(55,52,42,0.8)', rings: 2, shards: [2, 4], specks: null,
+  gloss: 'rgba(255,255,255,0.55)', dent: 'rgba(120,110,90,0.18)', bits: false };
+const POTATO_SND = { thud: [130, 185, 42, 60], decay: [0.06, 0.1], crisp: 1, bright: 0.35, spread: [0.025, 0.06], wet: 1, boing: 0 };
+const SHELL_SND = { thud: [240, 330, 95, 135], decay: [0.03, 0.05], crisp: 1.25, bright: 0.12, spread: [0.008, 0.026], wet: 0.35, boing: 0.7 };
+
+const SETS = {
+  egg: [
+    {
+      name: '咸鸭蛋', sub: '', doneText: '流油了',
+      skin: 'egg_shell', flesh: 'egg_white', mash: 'egg_mash', core: 'egg_yolk', bg: 'egg_bg',
+      yolks: [[0.5, 0.53, 0.30, 0.235]],      // [cx, cy, rx, ry] as fractions of the egg's bounding box
+      crack: SHELL_CRACK, snd: SHELL_SND,
+      pal: { skin: ['#dbe7e0', '#c4d5cc', '#9fb5aa'], fringe: ['#ffffff', '#f3f1ea', '#d6d1c2'],
+             flesh: ['#fbfaf4', '#ffffff', '#e6e2d6'], honey: '#e0600e', honeyHi: '#ffc27a' },
+      drips: 1.6, dripsFromCore: true, crisp: 1, wet: 0.7,
+      jokes: ['咸鸭蛋：我是高邮来的', '这油，配粥绝了', '蛋黄：我起沙了', '早餐有着落了', '流油了流油了！'],
+    },
+    {
+      name: '双黄蛋', sub: '一个蛋两份快乐', doneText: '流油了',
+      skin: 'egg_shell', flesh: 'egg_white', mash: 'egg_mash', core: 'egg_yolk', bg: 'egg_bg',
+      yolks: [[0.5, 0.36, 0.25, 0.16], [0.5, 0.67, 0.26, 0.17]],
+      crack: SHELL_CRACK, snd: SHELL_SND,
+      pal: { skin: ['#d6e4dc', '#bfd1c7', '#98aea2'], fringe: ['#ffffff', '#f3f1ea', '#d6d1c2'],
+             flesh: ['#fbfaf4', '#ffffff', '#e6e2d6'], honey: '#e0600e', honeyHi: '#ffc27a' },
+      drips: 2.0, dripsFromCore: true, crisp: 1, wet: 0.7,
+      jokes: ['双黄！今天运气爆棚', '双黄蛋：买一送一', '两个蛋黄，双倍快乐', '这把赚了'],
+    },
+  ],
+  potato: [
+    {
+      name: '烤红薯', sub: '', doneText: '成泥了',
+      skin: 'sweetpotato_skin', flesh: 'sweetpotato_flesh', mash: 'sweetpotato_mash', roast: '#8a5a4a', bg: 'table_bg',
+      crack: POTATO_CRACK, snd: POTATO_SND,
+      pal: { skin: ['#5e2c23', '#3b1a15', '#22100c'], fringe: ['#ffc062', '#e58a2c', '#9c4f16'],
+             flesh: ['#f4861c', '#ffb54d', '#c4560c'], honey: '#e0880f', honeyHi: '#ffe0a0' },
+      drips: 0.7, crisp: 1.0, wet: 0.8,
+      jokes: ['红薯：我还热着呢', '蜜蜂看了都眼红', '红薯：轻点，我烫', '隔着屏幕都闻到香了', '冬天的快乐是热乎的'],
+    },
+    {
+      name: '烤紫薯', sub: '', doneText: '成泥了',
+      skin: 'purple_skin', flesh: 'purple_flesh', mash: 'purple_mash', roast: '#9a7a80', bg: 'table_bg',
+      crack: POTATO_CRACK, snd: POTATO_SND,
+      pal: { skin: ['#5b4350', '#3c2934', '#21161d'], fringe: ['#d9a0ea', '#a45cc0', '#5e2478'],
+             flesh: ['#7a2c9c', '#a95cd4', '#4a1866'], honey: '#8c48b2', honeyHi: '#f0caff' },
+      drips: 0.12, crisp: 1.1, wet: 0.6,
+      jokes: ['紫薯：紫气东来', '紫薯：我粉糯我骄傲', '这颜色，绝了', '紫薯：你捏的是我的心'],
+    },
+    {
+      name: '蜜薯', sub: '流心的', doneText: '成泥了',
+      skin: 'sweetpotato_skin', flesh: 'sweetpotato_flesh', mash: 'sweetpotato_mash', roast: '#6e4236', bg: 'table_bg',
+      tint: 'rgba(190,60,0,0.22)', crack: POTATO_CRACK, snd: POTATO_SND,
+      pal: { skin: ['#5e2c23', '#3b1a15', '#22100c'], fringe: ['#ffb44e', '#d9741c', '#8f420f'],
+             flesh: ['#e8700f', '#ffa43a', '#b04a08'], honey: '#c96605', honeyHi: '#ffd590' },
+      drips: 1.4, crisp: 0.8, wet: 1.1,
+      jokes: ['蜜薯：甜到你手黏', '流心了，你负责', '这蜜能拉丝', '蜜蜂：我也想捏'],
+    },
+  ],
+};
+const ITEMS = SETS[Q.get('set') || location.hash.slice(1)] || SETS.egg;   // #potato on the hosted page
+
+// ───────────────────────── helpers ─────────────────────────
+let simSeed = 8128;
+const random = SIM ? () => ((simSeed = (Math.imul(1664525, simSeed) + 1013904223) >>> 0) / 4294967296) : Math.random;
+const R = (a, b) => a + random() * (b - a);
+const pick = (a) => a[Math.floor(random() * a.length)];
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function hexRgb(h) { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function rgba(h, a) { const [r, g, b] = hexRgb(h); return `rgba(${r},${g},${b},${a})`; }
+function mk(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
+function jaggedPath(g, x, y, r, irr, n, rot = 0) {
+  g.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = rot + (i / n) * Math.PI * 2 + R(-0.12, 0.12);
+    const rr = r * (1 - irr / 2 + irr * random());
+    const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+    i ? g.lineTo(px, py) : g.moveTo(px, py);
+  }
+  g.closePath();
+}
+
+// ───────────────────────── assets ─────────────────────────
+const IMG = {};
+function loadOne(name) {
+  const exts = ['webp', 'png', 'jpg'];
+  return new Promise((res) => {
+    let k = 0;
+    const tryNext = () => {
+      if (k >= exts.length) return res(null);
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => { k++; tryNext(); };
+      im.src = 'assets/' + name + '.' + exts[k];
+    };
+    tryNext();
+  });
+}
+async function loadAssets() {
+  if (Q.has('proc')) return;   // ?proc : force procedural art
+  const names = new Set();
+  ITEMS.forEach(it => [it.skin, it.flesh, it.mash, it.core, it.bg].forEach(n => n && names.add(n)));
+  await Promise.all([...names].map(async n => { IMG[n] = await loadOne(n); }));
+}
+
+// ───────────────────────── canvas / layout ─────────────────────────
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let SW, SH, IW, IH, IX, IY, CW, CH;
+let curBg = ITEMS[0].bg || 'table_bg';
+let bgC, debrisC, shadowC, steamSprite;
+
+function layout() {
+  const w = innerWidth, h = innerHeight;
+  SW = Math.round(w * DPR); SH = Math.round(h * DPR);
+  cv.width = SW; cv.height = SH; cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  const iw = Math.min(w * 1.0, (h * 0.76) / 1.5);
+  IW = Math.round(iw * DPR); IH = Math.round(IW * 1.5);
+  IX = SW / 2; IY = SH * 0.54;
+  if (!item) { CW = IW; CH = IH; }   // keep the current item's resolution across resizes
+  buildBg();
+  debrisC = mk(SW, SH);
+  buildShadow();
+  if (!steamSprite) {
+    steamSprite = mk(128, 128);
+    const g = steamSprite.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,0.9)');
+    gr.addColorStop(0.4, 'rgba(255,255,255,0.45)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  }
+}
+
+function buildBg() {
+  bgC = mk(SW, SH);
+  const g = bgC.getContext('2d');
+  const im = IMG[curBg];
+  if (im) {
+    const s = Math.max(SW / im.width, SH / im.height);
+    g.drawImage(im, (SW - im.width * s) / 2, (SH - im.height * s) / 2, im.width * s, im.height * s);
+  } else {
+    g.fillStyle = '#cdaa7d'; g.fillRect(0, 0, SW, SH);
+    // burlap weave
+    for (let i = 0; i < SW * SH / 900; i++) {
+      g.fillStyle = random() < 0.5 ? 'rgba(255,240,210,0.07)' : 'rgba(90,55,25,0.07)';
+      const x = random() * SW, y = random() * SH;
+      random() < 0.5 ? g.fillRect(x, y, R(6, 22) * DPR, 1.2 * DPR) : g.fillRect(x, y, 1.2 * DPR, R(6, 22) * DPR);
+    }
+    // soft folds
+    for (let i = 0; i < 6; i++) {
+      const gr = g.createLinearGradient(0, R(0, SH), SW, R(0, SH));
+      gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(R(0.3, 0.7), 'rgba(80,45,15,0.06)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, SW, SH);
+    }
+  }
+  const v = g.createRadialGradient(SW / 2, SH * 0.5, Math.min(SW, SH) * 0.3, SW / 2, SH * 0.5, Math.max(SW, SH) * 0.8);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(40,20,5,0.35)');
+  g.fillStyle = v; g.fillRect(0, 0, SW, SH);
+}
+
+function buildShadow() {
+  shadowC = mk(IW * 1.4, IH * 1.25);
+  const g = shadowC.getContext('2d');
+  g.save();
+  g.translate(shadowC.width / 2, shadowC.height / 2);
+  g.scale(1, IH / IW);
+  const r = IW * 0.5;
+  const gr = g.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
+  gr.addColorStop(0, 'rgba(45,22,8,0.55)'); gr.addColorStop(0.6, 'rgba(45,22,8,0.25)'); gr.addColorStop(1, 'rgba(45,22,8,0)');
+  g.fillStyle = gr; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.fill();
+  g.restore();
+}
+
+// ───────────────────────── procedural art (fallback when no images) ─────────────────────────
+function potatoPath(g, W, H, seed) {
+  const cx = W / 2, cy = H / 2, rx = W * 0.40, ry = H * 0.45;
+  g.beginPath();
+  for (let i = 0; i <= 160; i++) {
+    const a = (i / 160) * Math.PI * 2, s = Math.sin(a), c = Math.cos(a);
+    const taper = 1 - 0.42 * Math.pow(Math.abs(s), 2.4) - (s < 0 ? 0.08 * Math.abs(s) : 0);
+    const wob = 1 + 0.03 * Math.sin(3 * a + seed) + 0.02 * Math.sin(5 * a + seed * 2.3) + 0.012 * Math.sin(9 * a + seed);
+    const bend = W * 0.035 * Math.sin(Math.PI * (s * 0.5 + 0.5));
+    const x = cx + c * rx * taper * wob + bend, y = cy + s * ry * wob;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath();
+}
+function procSkin(g, W, H, def) {
+  const pal = def.pal;
+  if (def.yolks) {
+    // A narrower crown, diffuse skylight, and warm light bounced off the table.
+    const img = g.createImageData(W, H), data = img.data;
+    for (let y = 0; y < H; y++) {
+      const v = (y/H - .5)/.419;
+      for (let x = 0; x < W; x++) {
+        const u = (x/W - .5)/(.45 * (1 + .12*v)), z2 = 1-u*u-v*v;
+        if (z2 <= 0) continue;
+        const z = Math.sqrt(z2), k = 4*(y*W+x);
+        const light = .72*z - .37*u - .48*v;
+        const rim = Math.pow(1-z, 4);
+        const spec = 19 * Math.exp(-14*((u+.28)**2 + (v+.43)**2));
+        const grain = R(-4,4) - (random() < .012 ? R(5,35) : 0);
+        const l = 149 + 81*light + spec + grain + 35*rim;
+        data[k] = l-12+rim*23; data[k+1] = l+10; data[k+2] = l+5-rim*10;
+        data[k+3] = 255 * Math.min(1,z2*W*.22);
+      }
+    }
+    g.putImageData(img,0,0);
+    return;
+  }
+  const seed = R(0, 10);
+  potatoPath(g, W, H, seed);
+  g.save(); g.clip();
+  const lg = g.createLinearGradient(0, 0, W, H);
+  lg.addColorStop(0, pal.skin[0]); lg.addColorStop(0.55, pal.skin[1]); lg.addColorStop(1, pal.skin[2]);
+  g.fillStyle = lg; g.fillRect(0, 0, W, H);
+  // mottling
+  for (let i = 0; i < 220; i++) {
+    g.fillStyle = random() < 0.55 ? 'rgba(20,8,5,' + R(0.08, 0.35) + ')' : 'rgba(150,80,60,' + R(0.05, 0.18) + ')';
+    g.beginPath(); g.ellipse(R(0, W), R(0, H), R(2, 26) * W / 400, R(2, 18) * W / 400, R(0, 3), 0, Math.PI * 2); g.fill();
+  }
+  // pores / dots
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = 'rgba(15,6,4,' + R(0.3, 0.7) + ')';
+    g.beginPath(); g.arc(R(0, W), R(0, H), R(1, 3.2) * W / 400, 0, Math.PI * 2); g.fill();
+  }
+  // long fibrous streaks
+  g.lineCap = 'round';
+  for (let i = 0; i < 70; i++) {
+    g.strokeStyle = random() < 0.5 ? 'rgba(255,200,170,0.05)' : 'rgba(0,0,0,0.12)';
+    g.lineWidth = R(1, 3) * W / 400;
+    const x = R(0, W), y = R(0, H);
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + R(-10, 10), y + R(20, 60) * W / 400, x + R(-6, 6), y + R(40, 120) * W / 400); g.stroke();
+  }
+  // char patches
+  for (let i = 0; i < 9; i++) {
+    g.fillStyle = 'rgba(10,4,2,' + R(0.35, 0.7) + ')';
+    jaggedPath(g, R(W * 0.2, W * 0.8), R(H * 0.1, H * 0.9), R(8, 30) * W / 400, 0.8, 14); g.fill();
+  }
+  // sheen + volume
+  const hl = g.createRadialGradient(W * 0.36, H * 0.32, 0, W * 0.36, H * 0.32, W * 0.55);
+  hl.addColorStop(0, 'rgba(255,220,200,0.20)'); hl.addColorStop(1, 'rgba(255,220,200,0)');
+  g.fillStyle = hl; g.fillRect(0, 0, W, H);
+  potatoPath(g, W, H, seed);
+  g.lineWidth = W * 0.10; g.strokeStyle = 'rgba(0,0,0,0.38)'; g.stroke();
+  g.restore();
+}
+function procFleshTex(size, pal) {
+  const c = mk(size, size), g = c.getContext('2d');
+  g.fillStyle = pal.flesh[0]; g.fillRect(0, 0, size, size);
+  g.lineCap = 'round';
+  for (let i = 0; i < 1400; i++) {
+    const light = random() < 0.5;
+    g.strokeStyle = rgba(light ? pal.flesh[1] : pal.flesh[2], R(0.12, 0.4));
+    g.lineWidth = R(0.6, 2.4);
+    const x = R(-20, size + 20), y = R(-20, size + 20), a = R(0, Math.PI * 2), l = R(8, 40);
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * l * 0.5 + R(-6, 6), y + Math.sin(a) * l * 0.5 + R(-6, 6), x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  for (let i = 0; i < 40; i++) {
+    const x = R(0, size), y = R(0, size), r = R(6, 30);
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(255,240,200,0.35)'); gr.addColorStop(1, 'rgba(255,240,200,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (let i = 0; i < 25; i++) {
+    g.fillStyle = rgba(pal.flesh[2], R(0.2, 0.45));
+    jaggedPath(g, R(0, size), R(0, size), R(3, 12), 0.7, 10); g.fill();
+  }
+  return c;
+}
+function procYolk(size, mash = false) {
+  const c = mk(size,size), g = c.getContext('2d');
+  g.fillStyle = '#da5306'; g.fillRect(0,0,size,size);
+  for (let i=0; i<17000; i++) {
+    const x=R(0,size), y=R(0,size), r=R(.6, i<500 ? 19 : 3.4);
+    const white = mash && Math.sin(x*.04+Math.sin(y*.08)) + Math.cos(y*.055+x*.02) > .85;
+    const color = white ? '#fff9e7' : pick(['#ffb020','#dd4603','#992400','#ff7404']);
+    g.fillStyle = rgba(color, R(.35,.9));
+    g.beginPath(); g.arc(x,y,r,0,6.29); g.fill();
+    g.fillStyle = rgba('#fff2a3',R(.18,.82));
+    g.beginPath(); g.ellipse(x-r*.25,y-r*.45,r*.46,r*.19,-.6,0,6.29); g.fill();
+  }
+  return c;
+}
+function procMashTex(size, pal) {
+  const c = procFleshTex(size, pal), g = c.getContext('2d');
+  g.lineCap = 'round';
+  for (let i = 0; i < 90; i++) {
+    const x = R(0, size), y = R(0, size), r = R(20, 70);
+    g.strokeStyle = rgba(random() < 0.5 ? pal.flesh[1] : pal.flesh[2], R(0.25, 0.55));
+    g.lineWidth = R(3, 9);
+    g.beginPath(); g.arc(x, y, r, R(0, 6), R(0, 6) + R(1, 3)); g.stroke();
+  }
+  for (let i = 0; i < 30; i++) {
+    g.fillStyle = rgba(pal.skin[1], R(0.5, 0.9));
+    jaggedPath(g, R(0, size), R(0, size), R(2, 7), 0.8, 7); g.fill();
+  }
+  return c;
+}
+function tileFill(g, tex, W, H, tile) {
+  const ox = R(-tile, 0), oy = R(-tile, 0);
+  for (let y = oy; y < H; y += tile) for (let x = ox; x < W; x += tile) g.drawImage(tex, x, y, tile + 1, tile + 1);
+}
+
+// ───────────────────────── item ─────────────────────────
+let item = null, itemIdx = 0;
+
+function coverDraw(g, tex, W, H) {   // one big draw: no tiling seams
+  const s = Math.max(W / tex.width, H / tex.height) * R(1.0, 1.15);
+  const w = tex.width * s, h = tex.height * s;
+  g.drawImage(tex, R(W - w, 0), R(H - h, 0), w, h);
+}
+function blobPath(g, cx, cy, rx, ry, amp, rough = false) {
+  const p1 = R(0, 6.28), p2 = R(0, 6.28), p3 = R(0, 6.28);
+  g.beginPath();
+  const steps = rough ? 300 : 90;
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const grain = rough ? .023*Math.sin(19*a+p1) + .014*Math.cos(32*a+p2) + R(-.015,.015) : 0;
+    const k = 1 + grain + amp * (0.5 * Math.sin(3 * a + p1) + 0.3 * Math.sin(5 * a + p2) + 0.2 * Math.sin(9 * a + p3));
+    const x = cx + Math.cos(a) * rx * k, y = cy + Math.sin(a) * ry * k;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath();
+}
+
+function buildItem(def) {
+  const W = CW, H = CH;
+  const skinBase = mk(W, H), sg = skinBase.getContext('2d');
+  const skinIm = IMG[def.skin];
+  if (skinIm) {
+    sg.drawImage(skinIm, 0, 0, W, H);
+    if (def.roast) {   // push the photo towards "just out of the oven"
+      sg.globalCompositeOperation = 'multiply'; sg.fillStyle = def.roast; sg.fillRect(0, 0, W, H);
+      sg.globalCompositeOperation = 'destination-in'; sg.drawImage(skinIm, 0, 0, W, H);
+      sg.globalCompositeOperation = 'source-over';
+    }
+  } else procSkin(sg, W, H, def);
+  const alpha = sg.getImageData(0, 0, W, H).data;
+  // bounding box of the object
+  let x0 = W, y0 = H, x1 = 0, y1 = 0;
+  for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) if (alpha[(y * W + x) * 4 + 3] > 128) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const box = { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+
+  const skinLayer = mk(W, H); skinLayer.getContext('2d').drawImage(skinBase, 0, 0);
+
+  // flesh: texture clipped to silhouette, optional core (yolk), volume shading
+  const fleshLayer = mk(W, H), fg = fleshLayer.getContext('2d');
+  coverDraw(fg, IMG[def.flesh] || procFleshTex(512, def.pal), W, H);
+  if (def.tint) { fg.fillStyle = def.tint; fg.fillRect(0, 0, W, H); }
+  const cores = (def.yolks || []).map(([cx, cy, rx, ry]) => ({ x: box.x + cx * box.w, y: box.y + cy * box.h, rx: rx * box.w, ry: ry * box.h }));
+  if (cores.length) {
+    const coreTex = IMG[def.core] || procYolk(512);
+    for (const c of cores) {
+      // oily halo around the yolk
+      fg.save(); fg.translate(c.x, c.y); fg.scale(1, c.ry / c.rx);
+      const halo = fg.createRadialGradient(0, 0, c.rx * 0.85, 0, 0, c.rx * 1.35);
+      halo.addColorStop(0, 'rgba(235,120,30,0.55)'); halo.addColorStop(1, 'rgba(235,150,60,0)');
+      fg.fillStyle = halo; fg.beginPath(); fg.arc(0, 0, c.rx * 1.35, 0, 6.28); fg.fill();
+      fg.restore();
+      const yc = mk(W, H), yg = yc.getContext('2d');
+      coverDraw(yg, coreTex, W, H);
+      yg.globalCompositeOperation = 'destination-in';
+      blobPath(yg, c.x, c.y, c.rx, c.ry, 0.05); yg.fillStyle = '#000'; yg.fill();
+      yg.globalCompositeOperation = 'source-atop';
+      const sh = yg.createRadialGradient(c.x - c.rx * 0.3, c.y - c.ry * 0.35, 0, c.x, c.y, c.rx * 1.1);
+      sh.addColorStop(0, 'rgba(255,220,150,0.25)'); sh.addColorStop(0.6, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(120,30,0,0.35)');
+      yg.fillStyle = sh; yg.fillRect(0, 0, W, H);
+      fg.drawImage(yc, 0, 0);
+    }
+  }
+  const vg = fg.createRadialGradient(W / 2, H * 0.45, W * 0.2, W / 2, H / 2, W * 0.75);
+  vg.addColorStop(0, 'rgba(255,240,210,0.08)'); vg.addColorStop(0.6, 'rgba(0,0,0,0)'); vg.addColorStop(1, cores.length ? 'rgba(90,80,60,0.30)' : 'rgba(70,20,0,0.45)');
+  fg.fillStyle = vg; fg.fillRect(0, 0, W, H);
+  fg.globalCompositeOperation = 'destination-in'; fg.drawImage(skinBase, 0, 0);
+  fg.globalCompositeOperation = 'source-over';
+
+  // mash: squashed flat into a wide lumpy blob
+  const mashLayer = mk(W, H), mg = mashLayer.getContext('2d');
+  coverDraw(mg, IMG[def.mash] || (cores.length ? procYolk(512, true) : procMashTex(512, def.pal)), W, H);
+  if (def.tint) { mg.fillStyle = def.tint; mg.fillRect(0, 0, W, H); }
+  mg.globalCompositeOperation = 'destination-in';
+  if (cores.length) blobPath(mg, W*.5,H*.535,W*.412,H*.286,.155,true);
+  else blobPath(mg, box.x + box.w / 2, box.y + box.h * 0.52, Math.min(W * 0.47, box.w * 0.5 * 1.45), box.h * 0.46, 0.07);
+  mg.fillStyle = '#000'; mg.fill();
+  mg.globalCompositeOperation = 'source-atop';
+  if (cores.length) {
+    mg.save();
+    mg.strokeStyle='rgba(163,48,0,.28)'; mg.lineWidth=W*.032;
+    mg.shadowColor='#9a3100'; mg.shadowBlur=W*.04; mg.stroke();
+    mg.lineWidth=W*.008; mg.strokeStyle='rgba(255,160,27,.65)'; mg.stroke();
+    mg.restore();
+  }
+  const mv = mg.createRadialGradient(W / 2, H / 2, W * 0.25, W / 2, H / 2, W * 0.8);
+  mv.addColorStop(0, 'rgba(255,235,190,0.08)'); mv.addColorStop(0.65, 'rgba(0,0,0,0)'); mv.addColorStop(1, 'rgba(60,20,0,0.45)');
+  mg.fillStyle = mv; mg.fillRect(0, 0, W, H);
+  for (let i = 0; i < 14; i++) {   // finger-press dents + gloss
+    const x = R(W * 0.2, W * 0.8), y = R(H * 0.15, H * 0.85), r = R(0.07, 0.13) * W;
+    const d = mg.createRadialGradient(x, y, r * 0.2, x, y, r);
+    d.addColorStop(0, 'rgba(90,30,0,0.18)'); d.addColorStop(0.7, 'rgba(255,225,170,0.12)'); d.addColorStop(1, 'rgba(0,0,0,0)');
+    mg.fillStyle = d; mg.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (let i = 0; i < 26; i++) {   // leftover bits of skin / shell
+    mg.fillStyle = rgba(def.pal.skin[Math.floor(R(0, 3))], R(0.6, 0.95));
+    const a = R(0, Math.PI * 2), rr = R(0.55, 0.98);
+    jaggedPath(mg, box.x + box.w / 2 + Math.cos(a) * box.w * 0.5 * 1.4 * rr, box.y + box.h * 0.52 + Math.sin(a) * box.h * 0.46 * rr, R(3, 10) * DPR, 0.8, 7); mg.fill();
+  }
+  mg.globalCompositeOperation = 'source-over';
+
+  // Reuse the original shell canvas for the cached composite. Potatoes still
+  // need their original skin as a pattern for the curled edges.
+  return { def, skinBase, skinLayer, fleshLayer, mashLayer, alpha, box, cores, taps: 0, holes: [], drips: [],
+           done: false, doneAt: 0, mashT: 0, born: clock() };
+}
+function inCore(u, v, pad = 1) {
+  for (const c of item.cores) { const x = (u - c.x) / (c.rx * pad), y = (v - c.y) / (c.ry * pad); if (x * x + y * y < 1) return true; }
+  return false;
+}
+
+function alphaAt(u, v) {
+  const x = Math.round(u), y = Math.round(v);
+  if (x < 0 || y < 0 || x >= CW || y >= CH) return 0;
+  return item.alpha[(y * CW + x) * 4 + 3];
+}
+function ensureInside(u, v) {
+  if (alphaAt(u, v) > 120) return [u, v];
+  const cx = item.box.x + item.box.w / 2, cy = item.box.y + item.box.h / 2;
+  for (let t = 0.04; t <= 1; t += 0.04) {
+    const x = u + (cx - u) * t, y = v + (cy - v) * t;
+    if (alphaAt(x, y) > 120) { const k = 0.06; return [x + (cx - x) * k, y + (cy - y) * k]; }
+  }
+  return [cx, cy];
+}
+
+// ───────────────────────── break the skin ─────────────────────────
+function crackLine(g, x, y, a, len, n, col) {
+  g.beginPath(); g.moveTo(x, y);
+  const l = len / n;
+  for (let k = 0; k < n; k++) { a += R(-0.55, 0.55); x += Math.cos(a) * l; y += Math.sin(a) * l; g.lineTo(x, y); }
+  g.strokeStyle = col; g.lineWidth = 1.3 * DPR; g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 0.6 * DPR;
+  g.save(); g.translate(0.8 * DPR, 0.8 * DPR); g.stroke(); g.restore();
+  return [x, y];
+}
+
+// One continuous cut gives the shell, membrane and projecting flakes the same edge.
+function breakShell(g, u, v, r, rot, C) {
+  const count = Math.round(R(...C.cracks)), web = [], rim = new Path2D();
+  const point = (a, d) => [u + Math.cos(a)*r*d, v + Math.sin(a)*r*d];
+  g.lineJoin = g.lineCap = 'round';
+  for (let i=0; i<count; i++) {
+    const a = rot + (i+R(-.22,.22))*2*Math.PI/count;
+    const length = R(...C.crackLen), nodes = [point(a,.78)];
+    let drift = 0;
+    for (let j=0; j<=6; j++) {
+      drift += R(-.095,.095);
+      nodes.push(point(a+drift, 1+length*j/6));
+    }
+    web.push(nodes);
+    const fade = g.createLinearGradient(...nodes[0], ...nodes[7]);
+    fade.addColorStop(0,C.crackCol); fade.addColorStop(.6,'rgba(55,51,41,.6)'); fade.addColorStop(1,'rgba(45,43,31,.05)');
+    g.beginPath(); g.moveTo(...nodes[0]);
+    for (const p of nodes) g.lineTo(...p);
+    g.save(); g.globalAlpha=.62; g.translate(.8*DPR,.7*DPR); g.strokeStyle='rgba(255,255,255,.8)'; g.lineWidth=1.8*DPR; g.stroke(); g.restore();
+    g.strokeStyle=fade; g.lineWidth=R(.95,1.65)*DPR; g.stroke();
+  }
+  // Connect neighboring fractures at uneven depths, leaving gaps in each ring.
+  for (let j=0; j<C.rings; j++) {
+    const start = Math.floor(R(0,count));
+    for (let i=0; i<count; i++) {
+      if (random() > (j ? .29 : .67)) continue;
+      const k = (start+i)%count, a = web[k][2+j*2], b = web[(k+1)%count][2+j*2];
+      g.beginPath(); g.moveTo(...a);
+      for (let n=1; n<4; n++) {
+        const t = n/4, bulge = R(1.01,1.13);
+        g.lineTo(u+((a[0]-u)*(1-t)+(b[0]-u)*t)*bulge, v+((a[1]-v)*(1-t)+(b[1]-v)*t)*bulge);
+      }
+      g.lineTo(...b); g.strokeStyle = j ? 'rgba(51,52,47,.37)' : 'rgba(53,51,45,.62)';
+      g.lineWidth = (j ? .8 : 1.15)*DPR; g.stroke();
+    }
+  }
+  const n = 25, flakes = new Set(), countFlakes = Math.round(R(...C.shards));
+  for (let i=0; i<countFlakes; i++) flakes.add(Math.floor(R(0,n)));
+  for (let i=0; i<n; i++) {
+    const a = rot + (i+R(-.27,.27))*2*Math.PI/n, d=R(.91,1.13);
+    const p = point(a,d);
+    if (i) rim.lineTo(...p); else rim.moveTo(...p);
+    if (flakes.has(i)) {
+      const q = point(a+.025,d-R(.15,.31)), t = point(a+.17,d-.18);
+      rim.lineTo(...q); rim.lineTo(...t); rim.lineTo(...point(a+.21,d-.03));
+      g.beginPath(); g.moveTo(...p); g.lineTo(...q); g.lineTo(...t); g.lineTo(...point(a+.24,d+.08));
+      g.fillStyle = random()<.5 ? 'rgba(255,255,250,.42)' : 'rgba(69,93,92,.22)'; g.fill();
+    }
+  }
+  rim.closePath();
+  g.strokeStyle='rgba(56,57,51,.42)'; g.lineWidth=6*DPR; g.stroke(rim);
+  g.strokeStyle='#fffcf1'; g.lineWidth=R(3.2,5.2)*DPR; g.stroke(rim);
+  g.globalCompositeOperation='destination-out'; g.fillStyle='#000'; g.fill(rim);
+}
+
+function crack(u, v, prog) {
+  const it = item, def = it.def, pal = def.pal, C = def.crack, W = CW;
+  const r = W * R(C.r[0], C.r[1]) * (1 + prog * C.grow);
+  const rot = R(0, 6.28);
+  const g = it.skinLayer.getContext('2d');
+  g.save();
+  g.globalCompositeOperation = 'source-atop';
+  // 1) shadow of the lifted skin / shell around the break
+  const sr = r * 1.55;
+  const sh = g.createRadialGradient(u, v, r * 0.9, u, v, sr);
+  sh.addColorStop(0, C.shadow); sh.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = sh; g.fillRect(u-sr,v-sr,sr*2,sr*2);
+  if (C.rings) {
+    breakShell(g, u, v, r, rot, C);
+  } else {
+    // 2) band: underside of torn skin / white shell membrane
+    const band = r * R(C.band[0], C.band[1]);
+    jaggedPath(g, u, v, band, 0.42, 34, rot);
+    const bg = g.createRadialGradient(u, v, r * 0.85, u, v, band);
+    bg.addColorStop(0, pal.fringe[0]); bg.addColorStop(0.7, pal.fringe[1]); bg.addColorStop(1, pal.fringe[2]);
+    g.fillStyle = bg; g.fill();
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (let i = 0; i < C.streaks; i++) {
+      const a = R(0, 6.28), r0 = R(r * 0.85, band), l = R(3, 9) * DPR;
+      g.strokeStyle = random() < 0.5 ? rgba(pal.fringe[0], 0.75) : rgba(pal.fringe[2], 0.6);
+      g.lineWidth = R(0.6, 1.6) * DPR;
+      g.beginPath(); g.moveTo(u + Math.cos(a) * r0, v + Math.sin(a) * r0); g.lineTo(u + Math.cos(a) * (r0 + l), v + Math.sin(a) * (r0 + l)); g.stroke();
+    }
+    const nc = Math.round(R(...C.cracks));
+    for (let i=0; i<nc; i++) {
+      const a = rot + (i/nc)*6.28 + R(-.3,.3);
+      crackLine(g, u + Math.cos(a)*band, v + Math.sin(a)*band, a, R(...C.crackLen)*r, 5, C.crackCol);
+    }
+    // 4) punch the hole
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = '#000';
+    jaggedPath(g, u, v, r, 0.42, 30, rot); g.fill();
+    // 5) a few curled pieces still hanging over the edge (real skin texture, light underside edge)
+    g.globalCompositeOperation = 'source-over';
+    const pat = g.createPattern(it.skinBase, 'no-repeat');
+    const shards = Math.round(R(C.shards[0], C.shards[1]));
+    for (let i = 0; i < shards; i++) {
+      const a = rot + (i / shards) * 6.28 + R(-0.4, 0.4);
+      const len = r * R(0.18, 0.34), wid = r * R(0.12, 0.22);
+      const bx = u + Math.cos(a) * r * R(0.95, 1.05), by = v + Math.sin(a) * r * R(0.95, 1.05);
+      const inA = a + Math.PI + R(-0.5, 0.5);
+      const tx = Math.cos(a + Math.PI / 2), ty = Math.sin(a + Math.PI / 2);
+      const tipx = bx + Math.cos(inA) * len, tipy = by + Math.sin(inA) * len;
+      g.beginPath();
+      g.moveTo(bx - tx * wid, by - ty * wid);
+      g.quadraticCurveTo((bx + tipx) / 2 - tx * wid * 0.8, (by + tipy) / 2 - ty * wid * 0.8, tipx, tipy);
+      g.quadraticCurveTo((bx + tipx) / 2 + tx * wid * 0.6, (by + tipy) / 2 + ty * wid * 0.6, bx + tx * wid, by + ty * wid);
+      g.closePath();
+      g.fillStyle = pat; g.shadowColor = 'rgba(30,15,5,0.4)'; g.shadowBlur = 4 * DPR; g.shadowOffsetY = 2 * DPR;
+      g.fill();
+      g.shadowColor = 'transparent';
+      g.strokeStyle = rgba(pal.fringe[0], 0.85); g.lineWidth = 1 * DPR; g.stroke();
+    }
+    // 6) specks
+    if (C.specks) for (let i = 0; i < 10; i++) {
+      const a = R(0, 6.28), rr = R(band, band * 1.25);
+      g.fillStyle = C.specks + R(0.5, 0.9) + ')';
+      g.beginPath(); g.arc(u + Math.cos(a) * rr, v + Math.sin(a) * rr, R(0.8, 2.4) * DPR, 0, 6.28); g.fill();
+    }
+  }
+  g.restore();
+
+  // flesh: wet gloss + slight dent ring (+ caramel bits for potatoes)
+  const fg = it.fleshLayer.getContext('2d');
+  fg.save(); fg.globalCompositeOperation = 'source-atop';
+  const hl = fg.createRadialGradient(u - r * 0.25, v - r * 0.3, 0, u, v, r);
+  hl.addColorStop(0, inCore(u,v) ? 'rgba(255,202,93,.18)' : C.gloss); hl.addColorStop(0.5, 'rgba(255,240,210,0.10)'); hl.addColorStop(1, 'rgba(0,0,0,0)');
+  fg.fillStyle = hl; fg.fillRect(u - r, v - r, r * 2, r * 2);
+  const dent = fg.createRadialGradient(u, v, r * 0.5, u, v, r * 1.05);
+  dent.addColorStop(0, 'rgba(0,0,0,0)'); dent.addColorStop(0.85, C.dent); dent.addColorStop(1, 'rgba(0,0,0,0)');
+  fg.fillStyle = dent; fg.fillRect(u - r * 1.1, v - r * 1.1, r * 2.2, r * 2.2);
+  if (C.bits) for (let i = 0; i < 3; i++) {
+    fg.fillStyle = rgba(pal.honey, R(0.35, 0.6));
+    jaggedPath(fg, u + R(-r, r) * 0.5, v + R(-r, r) * 0.5, R(0.12, 0.3) * r, 0.6, 12); fg.fill();
+  }
+  if (it.cores.length) {
+    fg.lineCap = 'round';
+    const shine = inCore(u,v) ? .47 : .83;
+    fg.beginPath(); fg.ellipse(u-r*.14,v-r*.12,r*.56,r*.50,R(-.52,-.15),3.32,3.32+shine);
+    fg.strokeStyle='rgba(255,255,247,.8)'; fg.lineWidth=r*R(.038,.076); fg.stroke();
+    fg.fillStyle='#fffdf1'; fg.beginPath(); fg.ellipse(u-.22*r,v-.66*r,r*.065,r*.032,-.2,0,6.29); fg.fill();
+  }
+  if (it.cores.length && inCore(u, v)) {   // yolk: glistening oil beads
+    for (let i = 0; i < 5; i++) {
+      const x = u + R(-0.6, 0.6) * r, y = v + R(-0.6, 0.6) * r, rr = R(0.06, 0.16) * r;
+      const ob = fg.createRadialGradient(x - rr * 0.3, y - rr * 0.3, 0, x, y, rr);
+      ob.addColorStop(0, 'rgba(255,230,170,0.9)'); ob.addColorStop(0.4, rgba(pal.honey, 0.7)); ob.addColorStop(1, rgba(pal.honey, 0));
+      fg.fillStyle = ob; fg.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+  }
+  fg.restore();
+
+  if (it.cores.length) {
+    // Cast the shadow from the remaining shell only, so overlapping cuts merge.
+    const merged = it.skinBase.getContext('2d');
+    merged.clearRect(0,0,CW,CH);
+    merged.drawImage(it.fleshLayer,0,0);
+    merged.save();
+    merged.globalCompositeOperation='source-atop';
+    merged.shadowColor='rgba(61,35,11,.55)'; merged.shadowBlur=6*DPR; merged.shadowOffsetY=3*DPR;
+    merged.drawImage(it.skinLayer,0,0);
+    merged.restore();
+  }
+  it.holes.push({ u, v, r });
+  return r;
+}
+
+function addDrips(u, v, r, prog) {
+  const def = item.def;
+  if (def.dripsFromCore && !inCore(u, v)) return;   // only the yolk leaks oil
+  let n = 0; const lam = def.drips * (0.5 + prog);
+  let L = Math.exp(-lam), p = 1; do { n++; p *= random(); } while (p > L); n--;   // Poisson
+  if (def.dripsFromCore) n = (n >= 3 && prog > .5) ? 2 : 1;
+  if (def.dripsFromCore) {
+    const here = item.drips.filter(d => Math.hypot(d.x-u,d.y-v)<r*1.1);
+    if (here.length >= 2) {
+      const d = pick(here);
+      d.max = Math.min(d.max + CH*.028, CH*.19); d.w = Math.min(d.w*1.12,CW*.03);
+      return;
+    }
+  }
+  if (item.drips.length > 12) return;
+  for (let i = 0; i < Math.min(n, 2); i++) {
+    item.drips.push({
+      x: u + R(-0.55, 0.55) * r, y: v + r * R(0.35, 0.8),
+      len: 0, max: CH * R(.045, .15), w: CW * (def.dripsFromCore ? R(.012,.022) : R(.009,.017)),
+      sway: R(-1, 1)*CW*(def.dripsFromCore ? .034 : .01),
+      t0: clock() + R(0, 250), speed: R(0.6, 1.4),
+    });
+  }
+}
+
+// The oil sits on the table, so it can spread past the warped egg's canvas.
+function makeSpill() {
+  const c = mk(CW*1.15, CW*1.48), g = c.getContext('2d');
+  const scale = CW/460;
+  g.translate(c.width/2, c.height*.42); g.scale(scale,scale);
+  const pool = new Path2D();
+  pool.moveTo(-201,-32);
+  pool.bezierCurveTo(-192,-145,-87,-190,-19,-177);
+  pool.bezierCurveTo(60,-186,125,-163,158,-111);
+  pool.bezierCurveTo(194,-61,242,-25,217,28);
+  pool.bezierCurveTo(193,83,241,106,207,143);
+  pool.bezierCurveTo(186,166,177,140,155,196);
+  pool.bezierCurveTo(132,254,128,204,117,281);
+  pool.bezierCurveTo(114,306,82,299,87,269);
+  pool.bezierCurveTo(103,222,43,201,26,253);
+  pool.bezierCurveTo(12,296,27,308,12,339);
+  pool.bezierCurveTo(-10,375,-61,350,-42,308);
+  pool.bezierCurveTo(-25,262,-40,237,-65,236);
+  pool.bezierCurveTo(-99,236,-111,216,-132,249);
+  pool.bezierCurveTo(-165,289,-186,242,-160,209);
+  pool.bezierCurveTo(-143,177,-200,174,-200,131);
+  pool.bezierCurveTo(-196,94,-251,81,-219,29);
+  pool.bezierCurveTo(-209,9,-219,-13,-201,-32); pool.closePath();
+  const body = g.createRadialGradient(-12,28,90,0,55,255);
+  body.addColorStop(0,'#982300'); body.addColorStop(.42,'#be3101');
+  body.addColorStop(.73,'rgba(224,66,0,.96)'); body.addColorStop(1,'rgba(255,127,0,.84)');
+  g.shadowColor='rgba(107,37,0,.46)'; g.shadowBlur=5*scale; g.shadowOffsetY=4*scale;
+  g.fillStyle=body; g.fill(pool); g.shadowColor='transparent';
+  g.strokeStyle='rgba(146,43,0,.64)'; g.lineWidth=2; g.stroke(pool);
+  g.save(); g.clip(pool);
+  g.strokeStyle='rgba(255,184,28,.47)'; g.lineWidth=13; g.stroke(pool);
+  g.strokeStyle='rgba(255,231,130,.7)'; g.lineWidth=3; g.stroke(pool);
+  g.lineCap='round'; g.lineWidth=3;
+  g.setLineDash([21,9,4,62,36,41,7,105]);
+  g.translate(4,5); g.strokeStyle='rgba(255,255,235,.86)'; g.stroke(pool);
+  g.restore();
+  for (let i=0; i<180; i++) {
+    const x=R(-224,224), y=R(-126,360), r=R(.6,4.5);
+    if (!g.isPointInPath(pool,c.width/2+x*scale,c.height*.42+y*scale)) continue;
+    g.fillStyle=rgba('#b63303',R(.09,.42)); g.beginPath(); g.arc(x,y,r,0,6.29); g.fill();
+    g.fillStyle=rgba('#fff3be',R(.22,.75)); g.beginPath(); g.ellipse(x-r*.25,y-r*.4,r*.48,r*.24,-.45,0,6.29); g.fill();
+  }
+  for (const [x,y,r] of [[-229,-11,7],[-215,151,11],[-197,177,5],[-119,274,6],[55,302,9],[52,325,4],[163,233,8],[186,202,4],[221,-45,5]]) {
+    const bead = g.createRadialGradient(x-r*.15,y-r*.25,1,x,y,r);
+    bead.addColorStop(0,'#ce3b00'); bead.addColorStop(.78,'#ff9f12'); bead.addColorStop(1,'#b33b08');
+    g.fillStyle=bead; g.beginPath(); g.arc(x,y,r,0,6.29); g.fill();
+    g.fillStyle='#fff4cb'; g.beginPath(); g.ellipse(x-r*.37,y-r*.45,r*.38,r*.16,-.55,0,6.29); g.fill();
+  }
+  return c;
+}
+function drawSpill(now) {
+  const t = Math.max(0,now-item.mashStart), c = item.spill;
+  const spread = 1-Math.exp(-t/145), run = 1-Math.exp(-t/490);
+  const w = IW*anim.s*(.35+.65*spread)*c.width/CW;
+  const h = IW*anim.s*(.19+.48*spread+.33*run)*c.height/CW;
+  ctx.drawImage(c,IX-w/2,IY+IW*(.018+.038*run)-h*.42,w,h);
+}
+
+function oilTrail(g,d,x,y) {
+  const w=d.w, h=d.len, bend=d.sway*.6, mid=(d.y+y)/2;
+  const edge = g.createLinearGradient(d.x-w,d.y,d.x+w,d.y);
+  edge.addColorStop(0,'rgba(226,62,0,.7)'); edge.addColorStop(.32,'rgba(255,154,12,.86)');
+  edge.addColorStop(1,'rgba(191,47,0,.78)');
+  g.fillStyle=edge;
+  g.beginPath(); g.moveTo(d.x-w*1.2,d.y);
+  g.quadraticCurveTo(d.x,d.y-w,d.x+w*1.15,d.y);
+  g.bezierCurveTo(d.x-w*.15,d.y+h*.22,x+bend+w*.45,mid,x+w*.85,y);
+  g.bezierCurveTo(x+w*1.22,y+w*1.65,x-w*1.34,y+w*1.61,x-w*.81,y);
+  g.bezierCurveTo(x+bend-w*.15,mid,d.x-w*.75,d.y+h*.22,d.x-w*1.2,d.y); g.fill();
+  g.lineWidth=w*.18; g.strokeStyle='rgba(255,234,169,.78)';
+  g.beginPath(); g.moveTo(d.x-w*.55,d.y+w*.25);
+  g.bezierCurveTo(d.x-w*.19,d.y+.22*h,x+bend,mid,x-w*.47,y-w*.6); g.stroke();
+  g.beginPath(); g.ellipse(x-w*.39,y+w*.2,w*.17,w*.35,.35,0,6.29); g.fillStyle='#fff0bb'; g.fill();
+}
+
+function drawDrips(g, now) {
+  const pal = item.def.pal;
+  g.lineCap = 'round';
+  for (const d of item.drips) {
+    const t = (now - d.t0) / 1000;
+    if (t <= 0) continue;
+    d.len = d.max * (1 - Math.exp(-t * 1.6 * d.speed));
+    const x2 = d.x + d.sway * (d.len / d.max), y2 = d.y + d.len;
+    if (item.def.dripsFromCore) { oilTrail(g,d,x2,y2); continue; }
+    g.fillStyle = pal.honey;
+    g.beginPath(); g.ellipse(d.x, d.y, d.w * 1.3, d.w * 0.8, 0, 0, 6.28); g.fill();
+    g.strokeStyle = pal.honey; g.lineWidth = d.w;
+    g.beginPath(); g.moveTo(d.x, d.y); g.quadraticCurveTo(d.x, (d.y + y2) / 2, x2, y2); g.stroke();
+    g.beginPath(); g.arc(x2, y2, d.w * 0.78, 0, 6.28); g.fill();
+    g.strokeStyle = rgba(pal.honeyHi, 0.55); g.lineWidth = d.w * 0.28;
+    g.beginPath(); g.moveTo(d.x - d.w * 0.22, d.y); g.quadraticCurveTo(d.x - d.w * 0.22, (d.y + y2) / 2, x2 - d.w * 0.22, y2 - d.w * 0.2); g.stroke();
+    g.fillStyle = rgba(pal.honeyHi, 0.7);
+    g.beginPath(); g.arc(x2 - d.w * 0.25, y2 - d.w * 0.15, d.w * 0.2, 0, 6.28); g.fill();
+  }
+}
+
+// ───────────────────────── physics: squash, dents, particles, steam ─────────────────────────
+const squash = { x: 0, v: 0 };
+const dents = [];
+const parts = [];
+const steam = [];
+const dots = [];
+const anim = { s: 1, a: 1, phase: 'idle', t0: 0 };   // item enter/exit
+let debrisAlpha = 1;
+
+function compToScreen(u, v) {
+  return [IX + (u / CW - 0.5) * IW * anim.s, IY + (v / CH - 0.5) * IH * anim.s];
+}
+function screenToComp(x, y) {
+  const u = (x-IX)*CW/(IW*anim.s*(1+.6*squash.x)) + CW/2;
+  const v = (y-IY-.05*squash.x*IH)*CH/(IH*anim.s*(1-.6*squash.x)) + CH/2;
+  const [dx,dy] = dispAt(u,v);
+  return [u-dx, v-dy];
+}
+
+function spawnBurst(sx, sy, yolk, big, exposed = false) {
+  const pal = item.def.pal;
+  const n = big ? 46 : exposed ? 6 : Math.round(R(10, 18));
+  for (let i = 0; i < n; i++) {
+    const fling = item.cores.length && !big && !exposed && i < 2;
+    const a = R(0, 6.28), sp = fling ? R(1.3,1.7)*IW : R(140, big ? 900 : item.cores.length ? 810 : 560) * DPR;
+    const kind = random();
+    const isCrumb = exposed || (!fling && kind < 0.35), shell = !!item.cores.length;
+    const col = isCrumb ? (yolk && random() < .78 ? pick(['#f98817','#ffb335','#d84d08']) : pick(pal.flesh))
+                        : (shell || kind < .7 ? pick(pal.skin) : pick(pal.fringe));
+    const size = (isCrumb ? R(1.5, 4) : R(3, 9)) * DPR * (big ? 1.2 : 1);
+    const nv = Math.round(shell ? R(5, 8) : R(3, 6)), poly = [];
+    for (let k = 0; k < nv; k++) { const aa = (k / nv) * 6.28 + R(-0.3, 0.3); poly.push([Math.cos(aa) * size * R(0.5, 1), Math.sin(aa) * size * R(0.5, 1)]); }
+    parts.push({ x: sx, y: sy, z: 0, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.9, vz: (fling ? 440 : R(120,420)) * DPR,
+                 rot: R(0, 6.28), vr: R(-14, 14), poly, col, edge: !isCrumb && (shell || random() < 0.3) ? pal.fringe[0] : null,
+                 crumb: isCrumb, life: 0, stay: fling || random() < 0.55 });
+  }
+  const ns = item.cores.length ? (big ? 5 : 2) : (big ? 12 : Math.round(R(3, 5)));
+  for (let i = 0; i < ns; i++) spawnSteam(sx + R(-20, 20) * DPR, sy + R(-10, 10) * DPR, big ? 1.4 : 1);
+}
+function spawnSteam(x, y, k = 1) {
+  steam.push({ x, y, r0: R(14, 26) * DPR * k, r1: R(60, 110) * DPR * k, vy: -R(45, 95) * DPR, vx: R(-12, 12) * DPR,
+               t: 0, life: R(1.1, 2.0), a: R(0.07, 0.14), ph: R(0, 6.28) });
+}
+
+function stepPhysics(dt) {
+  // global squash spring
+  { const k = 520, c = 20; const a = -k * squash.x - c * squash.v; squash.v += a * dt; squash.x += squash.v * dt; }
+  // local dents (slow rebound)
+  for (let i = dents.length - 1; i >= 0; i--) {
+    const d = dents[i]; const k = 95, c = 11.5;
+    const a = -k * d.p - c * d.speed; d.speed += a * dt; d.p += d.speed * dt; d.age += dt;
+    if (d.age > 0.25 && Math.abs(d.p) < 0.003 && Math.abs(d.speed) < 0.02) dents.splice(i, 1);
+  }
+  // particles (top-down: slide + hop, then rest)
+  const dg = debrisC.getContext('2d');
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.life += dt;
+    p.vz -= 1900 * DPR * dt; p.z += p.vz * dt;
+    if (p.z <= 0) { p.z = 0; p.vz = p.vz < -60 * DPR ? -p.vz * 0.25 : 0; const f = Math.exp(-9 * dt); p.vx *= f; p.vy *= f; p.vr *= f; }
+    else { const f = Math.exp(-1.2 * dt); p.vx *= f; p.vy *= f; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+    const resting = p.z === 0 && p.vz === 0 && Math.hypot(p.vx, p.vy) < 8 * DPR;
+    if (resting || p.life > 2.2) {
+      if (p.stay && p.x > 0 && p.y > 0 && p.x < SW && p.y < SH) { dg.globalAlpha = 0.95; drawPart(dg, p); dg.globalAlpha = 1; }
+      parts.splice(i, 1);
+    }
+  }
+  for (let i = steam.length - 1; i >= 0; i--) {
+    const s = steam[i]; s.t += dt; s.x += (s.vx + Math.sin(s.ph + s.t * 2.2) * 14 * DPR) * dt; s.y += s.vy * dt;
+    if (s.t > s.life) steam.splice(i, 1);
+  }
+  for (let i = dots.length - 1; i >= 0; i--) { dots[i].t += dt; if (dots[i].t > 0.45) dots.splice(i, 1); }
+}
+
+function drawPart(g, p) {
+  const sc = 1 + p.z / (260 * DPR);
+  g.save(); g.translate(p.x, p.y - p.z * 0.6); g.rotate(p.rot); g.scale(sc, sc);
+  g.beginPath(); p.poly.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath();
+  if (p.edge) { g.shadowColor='rgba(71,36,8,.34)'; g.shadowOffsetY=1.45*DPR; g.shadowBlur=1.6*DPR; }
+  g.fillStyle = p.col; g.fill(); g.shadowColor='transparent';
+  if (p.edge) {
+    g.clip(); g.lineWidth = 3*DPR; g.strokeStyle = 'rgba(57,49,38,.22)'; g.stroke();
+    g.translate(0,1*DPR); g.beginPath(); p.poly.forEach(([x,y],k)=>k ? g.lineTo(x,y) : g.moveTo(x,y)); g.closePath();
+    g.strokeStyle = rgba(p.edge, 0.8); g.lineWidth = 1 * DPR; g.stroke(); }
+  g.restore();
+}
+
+// ───────────────────────── rendering ─────────────────────────
+let compC;
+function renderItem(now) {
+  if (!compC || compC.width !== CW || compC.height !== CH) compC = mk(CW, CH);
+  const g = compC.getContext('2d');
+  g.clearRect(0, 0, CW, CH);
+  if (item.mashT < 1 || !item.cores.length) {
+    if (item.cores.length) g.drawImage(item.skinBase,0,0);
+    else {
+      g.drawImage(item.fleshLayer, 0, 0);
+      g.drawImage(item.skinLayer, 0, 0);
+    }
+    drawDrips(g, now);
+    if (item.cores.length && item.mashT) {
+      g.globalCompositeOperation = 'destination-out';
+      g.fillStyle = rgba('#000000',item.mashT); g.fillRect(0,0,CW,CH);
+      g.globalCompositeOperation = 'source-over';
+    }
+  }
+  if (item.mashT > 0) { g.globalAlpha = item.mashT; g.drawImage(item.mashLayer, 0, 0); g.globalAlpha = 1; }
+  return compC;
+}
+
+function dispAt(u, v) {
+  let dx = 0, dy = 0, weight = 0;
+  const sig2 = Math.pow(CW * 0.17, 2);
+  for (const d of dents) {
+    const ex = d.u - u, ey = d.v - v, f = Math.exp(-(ex * ex + ey * ey) / sig2) * d.p * d.k;
+    dx += ex * f; dy += ey * f; weight += f;
+  }
+  // Several fingers in the same spot must not fold a mesh cell inside out.
+  const k = weight > .54 ? .54/weight : 1;
+  return [dx*k, dy*k];
+}
+
+function drawWarped(src) {
+  const sx = (1 + squash.x * 0.6) * anim.s, sy = (1 - squash.x * 0.6) * anim.s;
+  const w = IW * sx, h = IH * sy, x0 = IX - w / 2, y0 = IY - h / 2 + squash.x * IH * 0.05;
+  if (anim.phase !== 'idle' || !dents.some(d => Math.abs(d.p) > .025)) {
+    ctx.drawImage(src, x0, y0, w, h); return;
+  }
+  const NX = 14, NY = 21, cw = CW / NX, ch = CH / NY;
+  const pts = new Float32Array((NX + 1) * (NY + 1) * 2);
+  for (let j = 0; j <= NY; j++) for (let i = 0; i <= NX; i++) {
+    const u = i * cw, v = j * ch, [dx, dy] = dispAt(u, v), k = (j * (NX + 1) + i) * 2;
+    pts[k] = x0 + (u + dx) / CW * w; pts[k + 1] = y0 + (v + dy) / CH * h;
+  }
+  // each cell edge = average of its two corners, so neighbouring cells share edges (no seams)
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const tl = (j * (NX + 1) + i) * 2, tr = tl + 2, bl = ((j + 1) * (NX + 1) + i) * 2, br = bl + 2;
+    const dx0 = (pts[tl] + pts[bl]) / 2, dx1 = (pts[tr] + pts[br]) / 2;
+    const dy0 = (pts[tl + 1] + pts[tr + 1]) / 2, dy1 = (pts[bl + 1] + pts[br + 1]) / 2;
+    ctx.drawImage(src, i * cw, j * ch, cw, ch, dx0 - 0.6, dy0 - 0.6, dx1 - dx0 + 1.2, dy1 - dy0 + 1.2);
+  }
+}
+
+function render(now) {
+  ctx.globalAlpha = 1;
+  ctx.drawImage(bgC, 0, 0);
+  if (debrisAlpha > 0) { ctx.globalAlpha = debrisAlpha; ctx.drawImage(debrisC, 0, 0); ctx.globalAlpha = 1; }
+  if (!item) return;
+  ctx.globalAlpha = anim.a;
+  // contact shadow
+  const sw = shadowC.width * anim.s * (1 + squash.x * 0.5), sh = shadowC.height * anim.s;
+  ctx.drawImage(shadowC, IX - sw / 2 + IW * 0.03, IY - sh / 2 + IH * 0.035, sw, sh);
+  if (item.spill) drawSpill(now);
+  drawWarped(renderItem(now));
+  // dent shading (gives the press depth)
+  for (const d of dents) {
+    if (d.p <= 0.01) continue;
+    const [x, y] = compToScreen(d.u, d.v), r = IW * 0.16 * anim.s;
+    const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(40,14,2,${0.22 * Math.min(1, d.p)})`); gr.addColorStop(1, 'rgba(40,14,2,0)');
+    ctx.fillStyle = gr; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.globalAlpha = 1;
+  for (const p of parts) drawPart(ctx, p);
+  for (const s of steam) {
+    const u = s.t / s.life, r = s.r0 + (s.r1 - s.r0) * u;
+    const a = s.a * Math.sin(Math.PI * Math.min(1, u * 1.15));
+    if (a <= 0) continue;
+    ctx.globalAlpha = a * (item.cores.length ? .40 : .85);
+    ctx.drawImage(steamSprite, s.x - r*.55, s.y - r, r * 1.1, r * 2);
+  }
+  ctx.globalAlpha = 1;
+  if (SHOW_DOTS) for (const d of dots) {
+    const u = d.t / 0.45;
+    ctx.strokeStyle = `rgba(255,255,255,${0.8 * (1 - u)})`; ctx.lineWidth = 3 * DPR;
+    ctx.beginPath(); ctx.arc(d.x, d.y, (18 + 30 * u) * DPR, 0, 6.28); ctx.stroke();
+    ctx.fillStyle = `rgba(255,255,255,${0.35 * (1 - u)})`; ctx.beginPath(); ctx.arc(d.x, d.y, 16 * DPR, 0, 6.28); ctx.fill();
+  }
+}
+
+// ───────────────────────── sound (procedural, every tap is different) ─────────────────────────
+let actx = null, master = null;
+function initAudio() {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';   // iOS 17+: play even when ringer is silent
+  } catch (e) {}
+  if (actx) { if (actx.state !== 'running') actx.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  actx = new AC();
+  const comp = actx.createDynamicsCompressor();
+  comp.threshold.value = -16; comp.knee.value = 8; comp.ratio.value = 4; comp.attack.value = 0.002; comp.release.value = 0.15;
+  master = actx.createGain(); master.gain.value = 1;
+  master.connect(comp); comp.connect(actx.destination);
+  const b = actx.createBuffer(1, 1, actx.sampleRate), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(0);
+}
+function play(data, vol = 1) {
+  if (!actx) return;
+  // Queue the first hit while the audio device is waking up.
+  if (actx.state !== 'running') actx.resume();
+  const b = actx.createBuffer(1, data.length, actx.sampleRate);
+  b.getChannelData(0).set(data);
+  const s = actx.createBufferSource(); s.buffer = b;
+  const g = actx.createGain(); g.gain.value = vol;
+  s.connect(g); g.connect(master); s.start();
+}
+const S = {
+  thud(o, sr, { at = 0, f0 = 150, f1 = 50, decay = 0.08, amp = 1, noise = 0.5 }) {
+    let ph = 0, lp = 0; const s = Math.floor(at * sr), n = Math.min(o.length - s, Math.floor(sr * decay * 7));
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, f = f1 + (f0 - f1) * Math.exp(-t / 0.028); ph += 6.2831853 * f / sr;
+      const env = (1 - Math.exp(-t / 0.0012)) * Math.exp(-t / decay);
+      lp += 0.06 * ((random() * 2 - 1) - lp);
+      o[s + i] += amp * (Math.sin(ph) * env + noise * lp * 3 * Math.exp(-t / (decay * 0.5)));
+    }
+  },
+  crackle(o, sr, { count = 20, spread = 0.05, amp = 0.6, start = 0, bright = .35 }) {
+    for (let k = 0; k < count; k++) {
+      const tk = start + 0.001 + (-Math.log(1 - random() * 0.999)) * spread;
+      const s = Math.floor(tk * sr), len = R(0.0005, 0.0035), a = amp * R(0.2, 1) * Math.exp(-tk / 0.2);
+      const high = random() > bright; let px = 0; const m = Math.floor(len * sr * 5);
+      for (let j = 0; j < m && s + j < o.length; j++) {
+        const x = random() * 2 - 1, y = high ? (x - px) : (x + px) * 0.5; px = x;
+        o[s + j] += a * y * Math.exp(-j / (len * sr));
+      }
+    }
+  },
+  wet(o, sr, { start = 0, dur = 0.18, f0 = 700, f1 = 1400, q = 3, amp = 0.5, wob = 0, wobF = 8, attack = 0.008 }) {
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0, b0 = 0, a0 = 1, a1 = 0, a2 = 0;
+    const s = Math.floor(start * sr), n = Math.min(o.length - s, Math.floor(dur * sr * 2.5));
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      if ((i & 31) === 0) {
+        const u = Math.min(1, t / dur); let fc = f0 + (f1 - f0) * u; fc *= 1 + wob * Math.sin(6.2831853 * wobF * t);
+        const w0 = 6.2831853 * Math.max(60, fc) / sr, al = Math.sin(w0) / (2 * q);
+        b0 = al; a0 = 1 + al; a1 = -2 * Math.cos(w0); a2 = 1 - al;
+      }
+      const x = random() * 2 - 1, y = (b0 * x - b0 * x2 - a1 * y1 - a2 * y2) / a0;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      const env = (1 - Math.exp(-t / attack)) * Math.exp(-t / (dur * 0.45));
+      o[s + i] += amp * y * env * 3.2;
+    }
+  },
+  pop(o, sr, { at, f = 500, len = 0.02, amp = 0.4 }) {
+    let ph = 0; const s = Math.floor(at * sr), n = Math.floor(len * sr * 3);
+    for (let i = 0; i < n && s + i < o.length; i++) {
+      const t = i / sr, fr = f * (1 + 1.5 * Math.exp(-t / 0.004)); ph += 6.2831853 * fr / sr;
+      o[s + i] += amp * Math.sin(ph) * Math.exp(-t / len) * (1 - Math.exp(-t / 0.0008));
+    }
+  },
+  boing(o, sr, amp) {
+    let phase = 0;
+    const start = Math.floor(.018*sr), n = Math.floor(.08*sr);
+    for (let i=0; i<n; i++) {
+      const t = i/n;
+      phase += 2*Math.PI*(140 + 80*t)/sr;
+      o[start+i] += amp*Math.sin(phase)*Math.min(1,t*14)*(1-t*t)**2;
+    }
+  },
+  sand(o, sr) {
+    // Short, staggered grains of band-limited noise behind the initial crack.
+    for (let k=0; k<42; k++) {
+      const start = Math.floor(R(.025,.17)*sr), len = Math.floor(R(.003,.013)*sr);
+      let low=0, high=0;
+      for (let j=0; j<len; j++) {
+        high += .72*(R(-1,1)-high); low += .25*(high-low);
+        o[start+j] += (high-low)*.145*Math.sin(Math.PI*j/len)*(1-start/(.21*sr));
+      }
+    }
+  },
+  make(dur, fn, peak = 0.92) {
+    const sr = actx.sampleRate, o = new Float32Array(Math.floor(sr * dur));
+    fn(o, sr);
+    let m = 0; for (let i = 0; i < o.length; i++) m = Math.max(m, Math.abs(o[i]));
+    if (m > 0) { const k = peak / m; for (let i = 0; i < o.length; i++) o[i] *= k; }
+    const fo = Math.floor(sr * 0.01); for (let i = 0; i < fo; i++) o[o.length - 1 - i] *= i / fo;   // de-click tail
+    return o;
+  },
+};
+function sndTap(prog, yolk, exposed) {
+  if (!actx) return;
+  const {snd, crisp, wet: moisture} = item.def;
+  const [lo,hi,endLo,endHi] = snd.thud;
+  const snap = crisp * snd.crisp * (exposed ? .07 : 1 - (snd.boing ? .45 : .8)*prog);
+  const wet = moisture * snd.wet * (.35 + .9*prog) + (yolk ? .95 : 0);
+  play(S.make(0.55, (o, sr) => {
+    S.thud(o, sr, { f0: R(lo,hi), f1: R(endLo,endHi), decay: R(...snd.decay), amp: exposed ? .45 : .9, noise: .6 });
+    if (snap > .05) S.crackle(o, sr, { count: Math.round(R(14, 30)*snap + 3), spread: R(...snd.spread), bright: snd.bright, amp: (snd.boing ? .64 : .8)*snap });
+    if (snd.boing && !yolk) S.boing(o, sr, snd.boing);
+    if (yolk) S.sand(o, sr);
+    S.wet(o, sr, { start: R(0.004, 0.02), dur: R(0.1, 0.2), f0: R(480, 900), f1: R(1100, 1900), q: R(2, 4), amp: 0.55 * wet });
+    const pops = Math.round(R(0, 1.6) + wet * 2);
+    for (let i = 0; i < pops; i++) S.pop(o, sr, { at: R(0.02, 0.2), f: R(260, 650), len: R(0.008, 0.02), amp: 0.28 * wet });
+  }), R(0.8, 1));
+}
+function sndMash() {
+  if (!actx) return;
+  play(S.make(1.5, (o, sr) => {
+    S.thud(o, sr, { f0: 125, f1: 38, decay: 0.16, amp: 1, noise: 1 });
+    S.wet(o, sr, { start: 0.01, dur: 0.95, f0: 380, f1: 950, q: 2.4, amp: 1.0, wob: 0.35, wobF: R(5, 8), attack: 0.02 });
+    for (let i = 0; i < 12; i++) S.pop(o, sr, { at: R(0.03, 0.95), f: R(220, 600), len: R(0.01, 0.025), amp: 0.3 });
+    S.crackle(o, sr, { count: 26, spread: 0.12, amp: 0.45 });
+  }), 1);
+}
+function sndSwoosh() {
+  if (!actx) return;
+  play(S.make(0.35, (o, sr) => S.wet(o, sr, { dur: 0.25, f0: 500, f1: 3200, q: 1.1, amp: 1, attack: 0.06 }), 0.6), 0.35);
+}
+function sndDrop() {
+  if (!actx) return;
+  play(S.make(0.4, (o, sr) => {
+    S.thud(o, sr, { f0: 115, f1: 45, decay: 0.07, amp: 1, noise: 0.35 });
+    S.crackle(o, sr, { count: 6, spread: 0.03, amp: 0.25 });
+  }, 0.8), 0.55);
+}
+function buzz(p) { if (SIM) return; try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} }
+
+// ───────────────────────── flow ─────────────────────────
+const titleEl = document.getElementById('title');
+const capEl = document.getElementById('cap');
+const jokeEl = document.getElementById('joke');
+
+function showTitle(def) {
+  titleEl.innerHTML = def.name + (def.sub ? `<small>${def.sub}</small>` : '');
+  titleEl.classList.remove('hide');
+}
+
+function tap(sx, sy) {
+  if (!item || anim.phase !== 'idle') return;
+  if (SHOW_DOTS) dots.push({ x: sx, y: sy, t: 0 });
+  if (item.done) { if (clock() - item.doneAt > 450) nextItem(); return; }
+  let [u, v] = screenToComp(sx, sy);
+  [u, v] = ensureInside(u, v);
+  item.taps++;
+  const prog = item.taps / TAPS_TO_MASH;
+  if (!titleEl.classList.contains('hide')) titleEl.classList.add('hide');
+  const yolk = inCore(u, v);
+  const exposed = item.cores.length && item.holes.some(h => Math.hypot(h.u-u,h.v-v) < h.r*.92);
+  // Pressing exposed filling should not redraw a shell or stack dark rings.
+  const previous = exposed && item.holes.find(h => Math.hypot(h.u-u,h.v-v) < h.r*.45);
+  const r = previous ? previous.r : crack(u, v, prog);
+  addDrips(u, v, r, prog);
+  dents.push({ u, v, p: 0, speed: 15, k: 0.24, age: 0 });
+  squash.v = Math.min(3, squash.v + R(0.9, 1.3));
+  const [px, py] = compToScreen(u, v);
+  spawnBurst(px, py, yolk, false, exposed);
+  sndTap(prog, yolk, exposed);
+  buzz(12);
+  if (item.taps >= TAPS_TO_MASH) finish();
+}
+
+function finish() {
+  const it = item; it.done = true; it.doneAt = clock();
+  later(90, () => {
+    if (item !== it) return;
+    it.mashStart = clock();
+    if (it.def.dripsFromCore) it.spill = makeSpill();
+    squash.v += 3.2;
+    dents.push({ u: CW / 2, v: CH * 0.45, p: 0, speed: 20, k: 0.3, age: 0 });
+    const [px, py] = compToScreen(CW / 2, CH / 2);
+    spawnBurst(px, py, !!it.cores.length, true);
+    sndMash();
+    buzz([25, 40, 35]);
+    capEl.querySelector('.l1').innerHTML = `捏了<b>${TAPS_TO_MASH}</b>下，${it.def.doneText}`;
+    jokeEl.textContent = pick(it.def.jokes);
+    later(260, () => { if (item === it) { capEl.classList.remove('out'); capEl.classList.remove('show'); void capEl.offsetWidth; capEl.classList.add('show'); } });
+  });
+}
+
+function nextItem() {
+  anim.phase = 'out'; anim.t0 = clock();
+  capEl.classList.remove('show'); capEl.classList.add('out');
+  sndSwoosh();
+}
+
+function stepAnim(now) {
+  if (anim.phase === 'out') {
+    const u = clamp((now - anim.t0) / 230, 0, 1);
+    anim.s = 1 - 0.25 * u * u; anim.a = 1 - u; debrisAlpha = 1 - u;
+    if (u >= 1) {
+      itemIdx = (itemIdx + 1) % ITEMS.length;
+      CW = IW; CH = IH;
+      const def = ITEMS[itemIdx], bg = def.bg || 'table_bg';
+      if (bg !== curBg) { curBg = bg; buildBg(); }
+      item = buildItem(def);
+      dents.length = 0; parts.length = 0; steam.length = 0; squash.x = squash.v = 0;
+      debrisC.getContext('2d').clearRect(0, 0, SW, SH); debrisAlpha = 1;
+      capEl.classList.remove('show', 'out');
+      showTitle(item.def);
+      anim.phase = 'in'; anim.t0 = now; sndDrop();
+    }
+  } else if (anim.phase === 'in') {
+    const u = clamp((now - anim.t0) / 380, 0, 1);
+    const e = 1 - Math.pow(1 - u, 3);
+    anim.s = 1.18 - 0.18 * e + Math.sin(u * Math.PI) * 0.03; anim.a = Math.min(1, u * 2.2);
+    if (u >= 1) { anim.s = 1; anim.a = 1; anim.phase = 'idle'; squash.v += 1.4; }
+  }
+}
+
+// ambient steam rising from open holes
+let steamClock = 0;
+function ambientSteam(dt) {
+  if (!item || !item.holes.length || anim.phase !== 'idle') return;
+  steamClock += dt;
+  const every = item.done ? 0.18 : 0.42;
+  while (steamClock > every) {
+    steamClock -= every;
+    const h = item.done ? { u: R(0.2, 0.8) * CW, v: R(0.15, 0.85) * CH } : pick(item.holes);
+    const [x, y] = compToScreen(h.u, h.v);
+    steam.push({ x: x + R(-15, 15) * DPR, y, r0: R(10, 18) * DPR, r1: R(45, 85) * DPR, vy: -R(30, 70) * DPR, vx: R(-8, 8) * DPR,
+                 t: 0, life: R(1.4, 2.4), a: R(0.035, 0.08), ph: R(0, 6.28) });
+  }
+}
+
+// ───────────────────────── input ─────────────────────────
+cv.addEventListener('pointerdown', (e) => { e.preventDefault(); initAudio(); tap(e.clientX * DPR, e.clientY * DPR); }, { passive: false });
+['pointerup', 'touchend', 'click'].forEach(t => window.addEventListener(t, () => initAudio(), { passive: true }));
+document.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && actx) actx.resume(); });
+window.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') tap(IX + R(-0.25, 0.25) * IW, IY + R(-0.35, 0.35) * IH); });
+let lastW = innerWidth, lastH = innerHeight;
+window.addEventListener('resize', () => {
+  if (Math.abs(innerWidth - lastW) < 1 && Math.abs(innerHeight - lastH) < 1) return;
+  lastW = innerWidth; lastH = innerHeight;
+  layout();   // progress is kept; the item is just redrawn at the new size
+  if (SIM) render(simNow);
+});
+
+// ───────────────────────── main ─────────────────────────
+let last = clock();
+function frame(now, paint = true) {
+  if (SIM) now = simNow;
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (item && item.mashStart) item.mashT = clamp((now - item.mashStart) / 420, 0, 1);
+  stepAnim(now);
+  stepPhysics(dt);
+  ambientSteam(dt);
+  if (paint) render(now);
+  if (!SIM) requestAnimationFrame(frame);
+}
+function runSim() {
+  const adv = (ms) => {
+    for (let t = 0; t < ms; t += 16) {
+      simNow += 16;
+      for (let i = simQ.length - 1; i >= 0; i--) if (simQ[i].t <= simNow) { const q = simQ.splice(i, 1)[0]; q.fn(); }
+      frame(simNow, false);
+    }
+  };
+  document.body.classList.add('sim');
+  adv(100);
+  // Keep the same touch sequence even if the artwork or particle count changes.
+  const taps = +Q.get('sim');
+  const points = [[.32,.28],[.56,.45],[.42,.62],[.64,.70],[.68,.31],[.30,.47],[.49,.78],[.50,.36],
+                  [.70,.56],[.45,.52],[.38,.70],[.50,.17],[.56,.60],[.26,.58],[.49,.48]];
+  for (let n = 0; n < taps; n++) {
+    const [x,y] = points[item.taps % points.length];
+    const b = item.box;
+    tap(...compToScreen(b.x + x*b.w, b.y + y*b.h));
+    adv(anim.phase !== 'idle' ? 660 : item.done && n + 1 < taps ? 1200 : 260);
+  }
+  adv(+(Q.get('settle') || 700));
+  render(simNow);
+}
+
+(async () => {
+  await loadAssets();
+  layout();
+  item = buildItem(ITEMS[itemIdx]);
+  showTitle(item.def);
+  if (SIM) { runSim(); return; }
+  requestAnimationFrame(frame);
+  if (AUTO) {
+    let n = 0;
+    const go = () => {
+      if (n >= AUTO) return;
+      n++;
+      tap(IX + R(-0.28, 0.28) * IW, IY + R(-0.38, 0.38) * IH);
+      setTimeout(go, item && item.done ? 900 : R(160, 320));
+    };
+    setTimeout(go, 300);
+  }
+})();
+})();
+</script>
+</body>
+</html>
