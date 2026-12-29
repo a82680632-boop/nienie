@@ -1,20 +1,21 @@
 import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js?v=8';
-import {resetField,probe,fracture,deform} from './fracture.js?v=9';
-import {Matter} from './motion.js?v=8';
+import {resetField,probe,fracture,deform} from './fracture.js?v=10';
+import {Matter} from './motion.js?v=10';
 import {WebHaptics} from './haptics/index.mjs';
 
 const canvas=document.querySelector('#stage'),g=canvas.getContext('2d',{alpha:false});
 const state=document.body.dataset,live=document.querySelector('#live');
 const query=new URLSearchParams(location.search);
-const order=query.get('toy')==='ice'?['ice','egg','egg2']:['egg','egg2'];
+const toy=query.get('toy');
+const order=toy==='ice'?['ice','egg','egg2']:toy==='egg2'?['egg2','egg']:['egg','egg2'];
 const quiet=query.has('still')||matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings=Object.freeze({
   reduceMotion:quiet,shakeScale:quiet?0:clamp(Number(query.get('shake')??1)),flashes:false,hitStop:false,
   haptics:!quiet&&!query.has('noVibration'),audio:!query.has('mute'),
   fragments:!quiet&&!query.has('noChips'),maxFragments:86,syrup:!query.has('noDrip'),
-  breakMs:25,sinkMs:41,returnMs:175,creamPressMs:68,creamLiftMs:50,
+  breakMs:25,sinkMs:41,creamPressMs:68,creamLiftMs:50,
   captionMs:880,swapMs:810,landingMs:695,
-  minPulseGap:108,wellMs:240,shakeMs:140,flattenMs:330
+  minPulseGap:108,shakeMs:140,flattenMs:330
 });
 const haptics=new WebHaptics(),sound=window.EggSound;
 const matter=new Matter(settings),hits=[];
@@ -67,7 +68,7 @@ function press(px,py,id,e){
   const ty=CY+(py*canvas.height/innerHeight-sy)/scale/round.scaleY;
   const [x,y]=closest(mat,tx,ty);
   const h={x,y,id,time:t,up:Infinity,...probe(mat,x,y)};
-  if(mat.rim?.contact(tx,ty)){
+  if(mat.rim.contact(tx,ty)){
     h.tip={x:Math.round(tx),y:Math.round(ty)};
     h.stiff=false;h.kind='white';
   }
@@ -133,7 +134,7 @@ function labels(t){
   }else type(mat.name,0,0,59,'#fff5df',-.038);
   g.restore();
 }
-function cast(img,offset,raised){
+function cast(img,offset,raised,lowered=false){
   shadow.clearRect(0,0,W,H);
   shadow.drawImage(img,0,0);
   shadow.globalCompositeOperation='source-in';
@@ -149,21 +150,24 @@ function cast(img,offset,raised){
     shadow.drawImage(raised,0,0);
     shadow.globalCompositeOperation='source-over';
   }
-  g.globalAlpha=.41;g.drawImage(shadow.canvas,offset*.89,offset*.79);
+  if(lowered){
+    g.shadowColor='#381a09b3';g.shadowBlur=12*scale;
+  }
+  g.globalAlpha=lowered?.23:.41;g.drawImage(shadow.canvas,offset*.89,offset*.79);
   if(!raised){
     g.globalAlpha=.48;g.shadowColor='#2b0e03dd';g.shadowBlur=13*scale;
     g.drawImage(shadow.canvas,6,8);
   }
   g.restore();
 }
-function root(t,amount,impulse){
+function root(t,amount){
   const {mat,opts}=round;
   surface.clearRect(0,0,W,H);
   if(amount<1){
     surface.drawImage(mat.base.canvas,0,0);
     for(const h of hits)deform(mat,surface,h,t,opts);
-    if(mat.rim&&round.count){
-      surface.clearRect(0,817,W,H-817);
+    if(round.count){
+      if(mat.ice)surface.clearRect(0,817,W,H-817);
       mat.rim.paint(surface,t,quiet,round.count/round.target,hits);
       if(amount>0){
         surface.save();surface.globalCompositeOperation='destination-out';
@@ -174,20 +178,23 @@ function root(t,amount,impulse){
   if(amount>0){
     surface.save();
     surface.globalAlpha=amount;
-    if(mat.ice&&amount<1)surface.globalCompositeOperation='lighter';
+    if(amount<1)surface.globalCompositeOperation='lighter';
     surface.drawImage(mat.final.canvas,0,0);
     surface.restore();
   }
   const p=round.count/round.target;
   const settling=smooth((p-.33)/.72)*(mat.ice?.045:.12);
-  const flex=quiet||mat.ice?0:Math.min(.048,impulse*.031);
-  const swell=mat.ice?0:settling*(1-amount)+flex;
   const collapse=Math.max(amount,smooth((p-.73)/.32)*.87);
   const zoomOut=collapse*(mat.ice?.016:.156);
-  const ax=round.scaleX=(1+swell)*(1-zoomOut),ay=round.scaleY=(1-swell*.93)*(1-zoomOut*.78);
+  const ax=round.scaleX=1-zoomOut,ay=round.scaleY=1-zoomOut*.78;
   g.save();g.translate(CX,CY);g.scale(ax,ay);g.translate(-CX,-CY);
-  const raised=mat.ice&&round.count&&amount<1?mat.base.canvas:null;
-  cast(surface.canvas,(mat.ice?41:83)*Math.max(.068,1-collapse*.83-settling*1.56-flex*2.26),raised);
+  const raised=round.count&&amount<1?mat.base.canvas:null;
+  // Crushed albumen lies on the paper. The remaining dome loses height
+  // with each impact and never rises again on release.
+  const lowered=raised&&!mat.ice;
+  const load=lowered?round.count-1+(quiet?1:smooth((t-mat.rim.stamp)/124)):0;
+  const height=mat.ice?41:83/(1+.64*load);
+  cast(surface.canvas,Math.max(mat.ice?0:5.6,height*Math.max(.068,1-collapse*.83-settling*1.56)),raised,lowered);
   g.drawImage(surface.canvas,0,0);
   const alive=matter.paint(g,t,amount);
   g.restore();return alive;
@@ -198,14 +205,12 @@ function draw(){
   if(round.phase==='swap'&&round.incoming&&t-round.start>=settings.swapMs){
     position=(position+1)%order.length;setup(round.incoming,t);
   }
-  let impulse=0,shake=0,busy=false;
+  let shake=0,busy=false;
   for(let i=hits.length-1;i>=0;i--){
     const p=hits[i],age=t-p.time;
-    if(t-p.up>settings.returnMs&&age>settings.wellMs){hits.splice(i,1);continue}
+    if(t-p.up>settings.creamLiftMs&&age>settings.shakeMs){hits.splice(i,1);continue}
     if(age>115)p.before=null;
     if(age<285||Number.isFinite(p.up))busy=true;
-    const push=smooth(age/58)*(1-smooth((age-54)/160));
-    if(p.stiff||!round.mat.ice)impulse+=push*(p.stiff?.72:1);
     if(p.stiff&&age<settings.shakeMs){
       const f=age/settings.shakeMs;
       shake+=Math.sin(f*9)*Math.pow(1-f,2)*settings.shakeScale;
@@ -225,7 +230,7 @@ function draw(){
       const f=clamp(dt/313);g.globalAlpha=quiet?1-f:1;
       if(!quiet)g.translate(-32*f,slide*f*f);
     }
-    busy=root(t,amount,impulse)||busy;
+    busy=root(t,amount)||busy;
     g.restore();
   }
   if(swapping&&dt>274){

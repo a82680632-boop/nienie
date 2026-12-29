@@ -34,13 +34,14 @@ export class Matter{
   }
   crumble(mat,hit){
     const {x,y}=hit.tip||hit,{time,punch,angle}=hit;
+    const crumbs=mat.ice?mat.crumbs:hit.kind==='yolk'?mat.filling:mat.white;
     for(let i=0;i<9;i++){
       const a=angle+TAU*(i+Math.random())/9,r=random(.25,.65)*punch;
       const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;
       const k=(py>>1)*(W>>1)+(px>>1);
       if(!mat.packed[k]&&!mat.rim.contact(px,py))continue;
       const w=random(5,i%3?13:20);
-      this.launch(pick(mat.crumbs),px,py,w,w*random(.64,.94),a,random(64,167),time+random(7,36));
+      this.launch(pick(crumbs),px,py,w,w*random(.64,.94),a,random(64,167),time+random(7,36));
       const p=this.motes[this.motes.length-1];
       // Dense flakes shear away and lodge at the lip instead of bouncing
       // through the air like dry fragments of shell.
@@ -50,7 +51,6 @@ export class Matter{
   }
   impact(mat,hit,final=false){
     const {x,y}=hit.tip||hit,{time,kind,stiff,angle,tiles}=hit;
-    const heavy=kind==='yolk'||kind==='white';
     const opts=this.options;
     // A second press can dislodge loose shell that was caught in a crack.
     for(let i=this.motes.length-1;i>=0;i--){
@@ -67,9 +67,9 @@ export class Matter{
         const a=Math.atan2(p.y-y,p.x-x)+random(-.51,.51);
         this.launch(p.img,p.x,p.y,p.w,p.h,a,random(315,815),time+opts.breakMs,true);
       }
-      const cold=mat.ice&&!stiff&&!final;
-      if(cold)this.crumble(mat,hit);
-      const n=cold?0:final?26:stiff?11:kind==='white'?6:5;
+      const soft=!stiff&&!final;
+      if(soft)this.crumble(mat,hit);
+      const n=soft?0:final?26:11;
       for(let i=0;i<n;i++){
         const a=angle+TAU*(i+Math.random())/n,d=random(10,final?190:80);
         const shards=stiff||final&&i%4===0;
@@ -80,7 +80,7 @@ export class Matter{
       }
     }
     hit.tiles.length=0;
-    if(opts.syrup&&(final||!mat.ice&&heavy&&hit.load>1.9)){
+    if(opts.syrup&&(final||!mat.ice&&kind==='yolk'&&hit.load>2.48)){
       const n=final?4:mat.ice?1:2;
       for(let i=0;i<n;i++){
         const a=angle+TAU*i/n;

@@ -1,17 +1,16 @@
-// A second, open material bed surrounds the bar. Coordinates stay in paper
-// space so the cold curds and detached plates can settle outside the wrapper.
+// Coordinates stay in paper space so filling and detached plates can
+// settle beyond the original shell and take further hits there.
 import {W,H,CX,layer,clamp,smooth} from './materials.js?v=8';
 const stride=W/2,size=stride*H/2;
 const cell=(x,y)=>(y>>1)*stride+(x>>1);
 const field=()=>new Float32Array(size);
 
-// Signed distance in material pixels to the original cocoa skin. Treat the
-// handle as an obstacle underneath the ice, never as part of the filling.
+// Signed distance to the original shell. Exclude the wooden handle.
 function distances(mat){
   const d=field(),inside=new Uint8Array(size);
   for(let m=0;m<size;m++){
     const x=2*(m%stride),y=2*Math.floor(m/stride);
-    inside[m]=y<811&&mat.tex[0][y*W+x]>>>24>140;
+    inside[m]=(!mat.ice||y<811)&&mat.tex[0][y*W+x]>>>24>140;
     d[m]=160;
   }
   for(const step of [1,-1]){
@@ -45,10 +44,23 @@ function creamWeight(c){
   const r=c&255,g=c>>>8&255,b=c>>>16&255;
   return smooth((r-139)/76)*smooth((184-r+g)/98)*smooth((b-g+16)/19);
 }
+// Keep the relief of broken albumen but leave the orange underneath
+// until pressure at this edge has actually displaced the yolk.
+function eggCurd(mat,x,y){
+  const white=mat.tex[2][Math.round(CX+(x-CX)*.47)+W*Math.round(552+(y-552)*.53)];
+  const k=Math.round(CX+(x-CX)*.74)+W*Math.round(551+(y-551)*.59);
+  const crumb=mat.tex[4][k],r=crumb&255,g=crumb>>>8&255,b=crumb>>>16&255;
+  const lift=clamp((r-222)*.46+(g-168)*.14,-48,15);
+  const v=Math.round(238+lift);
+  const pale=v|((v-10)<<8)|((v-28)<<16);
+  const broken=color(pale,crumb,smooth((b-100)/90));
+  return color(white,broken,crumb>>>24>180?.82:0);
+}
 
-export class IceRim{
+export class PressRim{
   constructor(mat){
     this.mat=mat;
+    this.ice=mat.ice;
     this.dist=distances(mat);
     this.force=field();this.from=field();this.height=field();this.grain=field();
     this.dent=field();this.previous=field();this.wedges=[];
@@ -58,7 +70,8 @@ export class IceRim{
     this.pixels=new Uint32Array(this.image.data.buffer);
     this.texture=new Uint32Array(W*H);
     this.cells=[];
-    for(let j=36;j<466;j++)for(let i=31;i<329;i++){
+    const end=mat.ice?466:510;
+    for(let j=36;j<end;j++)for(let i=31;i<329;i++){
       const m=j*stride+i,x=2*i,y=2*j;
       if(this.dist[m]<-105||this.dist[m]>133)continue;
       this.cells.push(m);
@@ -68,6 +81,7 @@ export class IceRim{
         2.4*Math.sin(j*.337+i*.248)+1.75*Math.sin(j*.71-i*.413)+.52*mat.noise[m];
       for(let v=y;v<=y+1;v++)for(let u=x;u<=x+1;u++){
         const k=v*W+u;
+        if(!mat.ice){this.texture[k]=eggCurd(mat,u,v);continue}
         const frozen=mat.frozen[171+Math.round(.63*(u-60))+W*(169+Math.round(.74*(v-72)))];
         const milk=mat.tex[2][Math.round(CX+(u-CX)*.41)+W*Math.round(516+(v-500)*.56)];
         const n=Math.round(CX+(u-CX)*.8)+W*Math.round(494+(v-494)*.67),pile=mat.tex[4];
@@ -83,7 +97,7 @@ export class IceRim{
   // lattice ends several centimetres before it.
   contact(x,y){
     const m=cell(x,y);
-    return x>=60&&x<W-60&&y>=70&&y<930&&this.dist[m]>0&&this.height[m]>0;
+    return x>=60&&x<W-60&&y>=70&&y<(this.ice?930:1020)&&this.dist[m]>0&&this.height[m]>0;
   }
   push(hit){
     const {force,dist,from,grain,dent,previous}=this;
@@ -91,14 +105,14 @@ export class IceRim{
     this.stamp=hit.time;this.drawn=-1;
     const {x,y}=hit.tip||hit;
     const shear=Math.sin(hit.angle)*.17;
-    // The pressure transmitted sideways to the free walls is stronger
-    // than that along the length of the stick. Yield drops with compaction.
+    const rx=this.ice?259:324,ry=this.ice?182:230;
+    // A larger egg transmits the same press farther across its width.
     for(const m of this.cells){
       const dx=(m%stride)*2-x,dy=Math.floor(m/stride)*2-y;
       from[m]+=(force[m]-from[m])*fraction;
       previous[m]+=(dent[m]-previous[m])*fraction;
-      const r=Math.sqrt((dx/259)**2+((dy+dx*shear)/182)**2);
-      const drive=clamp(1.18-r+clamp(dist[m]/260,0,.32));
+      const r=Math.sqrt((dx/rx)**2+((dy+dx*shear)/ry)**2);
+      const drive=clamp(1.18-r+clamp(dist[m]/(this.ice?260:325),0,.32));
       if(!drive)continue;
       force[m]+=drive*drive*(hit.stiff?1.55:.86);
       if(!hit.stiff){
@@ -119,7 +133,7 @@ export class IceRim{
       if(p.stage===2)continue;
       const cx=(p.l+p.r)/2,cy=(p.t+p.b)/2,m=cell(cx,cy);
       const stress=force[m];
-      if(stress<.042||Math.hypot((cx-x)/259,(cy-y+(cx-x)*shear)/182)>=1.18)continue;
+      if(stress<.042||Math.hypot((cx-x)/rx,(cy-y+(cx-x)*shear)/ry)>=1.18)continue;
       // Rigid flakes rotate independently rather than stretching the shell
       // across the exposed shoulder. Fatigue frees them on later presses.
       p.load=Math.max(p.load,Math.min(1.4,.13+stress*.43+p.resist*.09));
@@ -138,7 +152,7 @@ export class IceRim{
   // A few broad flakes are carried by the displaced ice. They settle
   // edge-first and can be pushed farther or buried by a later fingertip.
   catchPlate(p,tile,hit){
-    if(!tile||p.count<270||!p.slide||this.wedges.length>=12)return false;
+    if(!tile||p.count<(this.ice?270:134)||!p.slide||this.wedges.length>=12)return false;
     const {x,y}=hit.tip||hit;
     const dx=tile.x-x,dy=tile.y-y,length=Math.max(28,Math.hypot(dx,dy));
     const reach=41+19*Math.sin(p.id*5);
@@ -163,7 +177,8 @@ export class IceRim{
       const work=from[m]+(force[m]-from[m])*f;
       if(work<=0){height[m]=-200;continue}
       const x=2*(m%stride),y=2*Math.floor(m/stride);
-      const capacity=98-32*smooth((Math.abs(y-494)-188)/147);
+      const capacity=this.ice?98-32*smooth((Math.abs(y-494)-188)/147):
+        78+28*smooth((Math.abs(y-571)-72)/183);
       const amount=1-1/(1+work*1.82);
       const outward=capacity*amount+grain[m]*1.66*smooth(amount*3.8);
       const sink=previous[m]+(dent[m]-previous[m])*f;
@@ -190,10 +205,23 @@ export class IceRim{
       const a=clamp(.5+h*.52);
       const b=clamp(.5+(h+right)*.26),c=clamp(.5+(h+lower)*.26);
       const d=clamp(.5+(h+right+lower+height[m+stride+1])*.13);
-      pixels[k]=shade(texture[src],light,a*255);
-      pixels[k+1]=shade(texture[src+1],light,b*255);
-      pixels[k+W]=shade(texture[src+W],light,c*255);
-      pixels[k+W+1]=shade(texture[src+W+1],light,d*255);
+      let p=texture[src],q=texture[src+1],r=texture[src+W],s=texture[src+W+1];
+      if(!this.ice){
+        const work=from[m]+(force[m]-from[m])*f;
+        const oil=smooth((work+grain[m]*.12-2.47)/.97);
+        if(oil>0){
+          const bed=this.mat.tex[4];
+          const i=Math.round(CX+(x-CX)*.78)+W*Math.round(551+(y-551)*.61);
+          if(bed[i]>>>24>204){
+            p=color(p,bed[i],oil);q=color(q,bed[i+1],oil);
+            r=color(r,bed[i+W],oil);s=color(s,bed[i+W+1],oil);
+          }
+        }
+      }
+      pixels[k]=shade(p,light,a*255);
+      pixels[k+1]=shade(q,light,b*255);
+      pixels[k+W]=shade(r,light,c*255);
+      pixels[k+W+1]=shade(s,light,d*255);
     }
     this.layer.putImageData(this.image,0,0);
     this.drawn=f;
@@ -203,8 +231,9 @@ export class IceRim{
     if(f!==this.drawn)this.build(f);
     g.save();
     g.globalCompositeOperation='destination-over';
+    if(!this.ice)g.globalAlpha=1-smooth((ratio-.79)/.21);
     g.drawImage(this.layer.canvas,0,0);
-    g.drawImage(this.mat.base.canvas,0,817,W,H-817,0,817,W,H-817);
+    if(this.ice)g.drawImage(this.mat.base.canvas,0,817,W,H-817,0,817,W,H-817);
     g.restore();
     if(!quiet)for(const hit of hits){
       if(!hit.tip)continue;
