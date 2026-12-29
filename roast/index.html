@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#a16f46">
+<title>烤红薯捏捏</title>
+<link rel="icon" href="data:,">
+<link rel="preload" as="image" href="texture/roast.webp">
+<link rel="preload" as="image" href="paper.webp">
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body,html{width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none;touch-action:none;background:#a16f46}
+canvas{display:block;position:fixed;inset:0;cursor:pointer;touch-action:none}
+#wait{position:fixed;top:45%;margin:0;text-align:center;width:100%;font:700 23px system-ui;color:#fff1d9;text-shadow:0 2px 9px #542507}
+#live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="点一下，捏开烤红薯。支持多指同时点，也可以按空格键。"></canvas>
+<div id="live" role="status"></div>
+<p id="wait">红薯出炉中…</p>
+<script src="roast.js"></script>
+</body>
+</html>
