@@ -331,10 +331,16 @@ export function deform(mat,g,hit,t,settings){
   }
   const snap=stiff?settings.breakMs:0;
   const release=smooth((dt-snap)/settings.sinkMs);
-  const recovered=smooth((dt-Math.max(83,hit.up-hit.time))/settings.returnMs);
-  const depth=(stiff?.11+.89*release:.24+.76*release)*(1-.38*smooth((dt-98)/176))*(1-recovered);
-  if(depth<=.001)return;
   const cut=stiff?smooth((dt-snap+6)/54):smooth(dt/46);
+  // Chocolate falls into the break. Only the disappearing shell moves;
+  // the crushed surface is already in its permanent position in mat.pix.
+  if(mat.ice&&(cut>=1||!before))return;
+  let depth=stiff?.11+.89*release:.24+.76*release;
+  if(!mat.ice){
+    const recovered=smooth((dt-Math.max(83,hit.up-hit.time))/settings.returnMs);
+    depth=depth*(1-.38*smooth((dt-98)/176))*(1-recovered);
+  }
+  if(depth<=.001)return;
   const gain=(stiff?1:1.22)*depth*(settings.reduceMotion?.52:1);
   const x0=x-half,y0=y-half,rr=1/radius;
   const {pix,tex}=mat;
@@ -342,24 +348,25 @@ export function deform(mat,g,hit,t,settings){
     const v=(j-half)*rr,o=(j+y0)*W+x0;
     for(let i=0;i<maxDim;i++){
       const k=j*maxDim+i,m=o+i,u=(i-half)*rr,d=u*u+v*v;
-      if(d>=1||pix[m]>>>24<110){warped[k]=pix[m];continue}
-      const rim=(1-d)*(1-d),z=radius*gain*rim;
+      if(d>=1||pix[m]>>>24<110||(mat.ice&&before[k]===pix[m])){warped[k]=pix[m];continue}
+      const pinned=mat.ice&&covered(mat,cellAt(x0+i,y0+j));
+      const rim=(1-d)*(1-d),z=pinned?0:radius*gain*rim;
       // Contraction at contact, outward material at the shoulder, asymmetric
       // projected depth and light from the upper left.
       const slide=z*(.65-2.1*d);
       const offset=Math.round(u*slide-z*.042)+W*Math.round(v*slide-z*.147);
       let n=m+offset;
       if(pix[n]>>>24<155)n=m;
-      let col=pix[n];
+      const light=1+gain*(1-d)*(.5*(u+v)-.26*rim);
+      let col=mat.ice?pix[m]:pix[n];
       if(cut<1&&before){
         const idx=k+Math.round(u*slide-z*.042)+maxDim*Math.round(v*slide-z*.147);
         if(before[idx]>>>24>155){
           const old=stiff?mix(before[idx],tex[1][n],.81):before[idx];
-          col=mix(old,col,cut+.20*d);
+          col=mix(mat.ice&&!pinned?tint(old,light):old,col,cut+.20*d);
         }
       }
-      const light=1+gain*(1-d)*(.5*(u+v)-.26*rim);
-      warped[k]=tint(col,light);
+      warped[k]=mat.ice?col:tint(col,light);
     }
   }
   g.putImageData(view,x0,y0);
