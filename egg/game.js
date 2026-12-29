@@ -1,6 +1,6 @@
-import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js?v=7';
-import {resetField,probe,fracture,deform} from './fracture.js?v=7';
-import {Matter} from './motion.js?v=7';
+import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js?v=8';
+import {resetField,probe,fracture,deform} from './fracture.js?v=8';
+import {Matter} from './motion.js?v=8';
 import {WebHaptics} from './haptics/index.mjs';
 
 const canvas=document.querySelector('#stage'),g=canvas.getContext('2d',{alpha:false});
@@ -63,13 +63,18 @@ function press(px,py,id,e){
     return;
   }
   const {mat}=round;
-  const [x,y]=closest(mat,CX+(px*canvas.width/innerWidth-sx)/scale/round.scaleX,
-    CY+(py*canvas.height/innerHeight-sy)/scale/round.scaleY);
+  const tx=CX+(px*canvas.width/innerWidth-sx)/scale/round.scaleX;
+  const ty=CY+(py*canvas.height/innerHeight-sy)/scale/round.scaleY;
+  const [x,y]=closest(mat,tx,ty);
   const h={x,y,id,time:t,up:Infinity,...probe(mat,x,y)};
+  if(mat.rim?.contact(tx,ty)){
+    h.tip={x:Math.round(tx),y:Math.round(ty)};
+    h.stiff=false;h.kind='white';
+  }
   const n=++round.count,final=n===round.target;
   state.count=n;
   const power=final?1:h.stiff?.94:Math.min(.96,.52+h.load*.046);
-  play(final?'finish':h.kind,(x-CX)/221,power);
+  play(final?'finish':h.kind,clamp(((h.tip||h).x-CX)/221,-1,1),power);
   if(h.stiff||final)buzz(final,t);
   fracture(mat,h,n/round.target);
   if(!h.stiff&&!final&&h.tiles.length>3&&n>1&&t-previousPulse>220)buzz(false,t);
@@ -128,16 +133,28 @@ function labels(t){
   }else type(mat.name,0,0,59,'#fff5df',-.038);
   g.restore();
 }
-function cast(img,offset){
+function cast(img,offset,raised){
   shadow.clearRect(0,0,W,H);
   shadow.drawImage(img,0,0);
   shadow.globalCompositeOperation='source-in';
   shadow.fillStyle='#270e03';shadow.fillRect(0,0,W,H);
   shadow.globalCompositeOperation='source-over';
-  g.save();g.globalAlpha=.41;
-  g.drawImage(shadow.canvas,offset*.89,offset*.79);
-  g.globalAlpha=.48;g.shadowColor='#2b0e03dd';g.shadowBlur=13*scale;
-  g.drawImage(shadow.canvas,6,8);g.restore();
+  g.save();
+  if(raised){
+    // The pile touches the paper. Only the higher parts of the bar can
+    // still cast a long shadow across the table.
+    g.globalAlpha=.4;g.shadowColor='#2b0e03dd';g.shadowBlur=10*scale;
+    g.drawImage(shadow.canvas,4,5);g.shadowBlur=0;g.shadowColor='transparent';
+    shadow.globalCompositeOperation='destination-in';
+    shadow.drawImage(raised,0,0);
+    shadow.globalCompositeOperation='source-over';
+  }
+  g.globalAlpha=.41;g.drawImage(shadow.canvas,offset*.89,offset*.79);
+  if(!raised){
+    g.globalAlpha=.48;g.shadowColor='#2b0e03dd';g.shadowBlur=13*scale;
+    g.drawImage(shadow.canvas,6,8);
+  }
+  g.restore();
 }
 function root(t,amount,impulse){
   const {mat,opts}=round;
@@ -145,22 +162,32 @@ function root(t,amount,impulse){
   if(amount<1){
     surface.drawImage(mat.base.canvas,0,0);
     for(const h of hits)deform(mat,surface,h,t,opts);
+    if(mat.rim&&round.count){
+      surface.clearRect(0,817,W,H-817);
+      mat.rim.paint(surface,t,quiet,round.count/round.target,hits);
+      if(amount>0){
+        surface.save();surface.globalCompositeOperation='destination-out';
+        surface.globalAlpha=amount;surface.fillRect(0,0,W,H);surface.restore();
+      }
+    }
   }
   if(amount>0){
     surface.save();
     surface.globalAlpha=amount;
+    if(mat.ice&&amount<1)surface.globalCompositeOperation='lighter';
     surface.drawImage(mat.final.canvas,0,0);
     surface.restore();
   }
   const p=round.count/round.target;
   const settling=smooth((p-.33)/.72)*(mat.ice?.045:.12);
-  const flex=quiet?0:Math.min(.048,impulse*.031);
-  const swell=settling*(1-amount)+flex;
+  const flex=quiet||mat.ice?0:Math.min(.048,impulse*.031);
+  const swell=mat.ice?0:settling*(1-amount)+flex;
   const collapse=Math.max(amount,smooth((p-.73)/.32)*.87);
   const zoomOut=collapse*(mat.ice?.016:.156);
   const ax=round.scaleX=(1+swell)*(1-zoomOut),ay=round.scaleY=(1-swell*.93)*(1-zoomOut*.78);
   g.save();g.translate(CX,CY);g.scale(ax,ay);g.translate(-CX,-CY);
-  cast(surface.canvas,(mat.ice?41:83)*Math.max(.068,1-collapse*.83-settling*1.56-flex*2.26));
+  const raised=mat.ice&&round.count&&amount<1?mat.base.canvas:null;
+  cast(surface.canvas,(mat.ice?41:83)*Math.max(.068,1-collapse*.83-settling*1.56-flex*2.26),raised);
   g.drawImage(surface.canvas,0,0);
   const alive=matter.paint(g,t,amount);
   g.restore();return alive;

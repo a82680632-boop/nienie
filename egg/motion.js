@@ -1,4 +1,4 @@
-import {W,H,CX,CY,clamp,random,pick,smooth,layer} from './materials.js?v=7';
+import {W,H,CX,CY,clamp,random,pick,smooth,layer} from './materials.js?v=8';
 const TAU=Math.PI*2;
 const cast=new WeakMap();
 function underside(img){
@@ -33,12 +33,12 @@ export class Matter{
       tile,rest:false,crumb:false,retain:outside||(!tile&&Math.random()<.31)||Math.random()<.26}));
   }
   crumble(mat,hit){
-    const {x,y,time,punch,angle}=hit;
+    const {x,y}=hit.tip||hit,{time,punch,angle}=hit;
     for(let i=0;i<9;i++){
       const a=angle+TAU*(i+Math.random())/9,r=random(.25,.65)*punch;
       const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;
       const k=(py>>1)*(W>>1)+(px>>1);
-      if(!mat.packed[k])continue;
+      if(!mat.packed[k]&&!mat.rim.contact(px,py))continue;
       const w=random(5,i%3?13:20);
       this.launch(pick(mat.crumbs),px,py,w,w*random(.64,.94),a,random(64,167),time+random(7,36));
       const p=this.motes[this.motes.length-1];
@@ -49,7 +49,7 @@ export class Matter{
     }
   }
   impact(mat,hit,final=false){
-    const {x,y,time,kind,stiff,angle,tiles}=hit;
+    const {x,y}=hit.tip||hit,{time,kind,stiff,angle,tiles}=hit;
     const heavy=kind==='yolk'||kind==='white';
     const opts=this.options;
     // A second press can dislodge loose shell that was caught in a crack.

@@ -1,4 +1,5 @@
-import {W,H,CX,CY,layer,smooth,clamp,random} from './materials.js?v=7';
+import {IceRim} from './rim.js?v=8';
+import {W,H,CX,CY,layer,smooth,clamp,random} from './materials.js?v=8';
 const MW=W>>1,MH=H>>1,TAU=2*Math.PI;
 const cellAt=(x,y)=>(y>>1)*MW+(x>>1);
 const maxDim=372,half=maxDim>>1;
@@ -78,6 +79,7 @@ export function resetField(mat){
   for(const p of mat.parts)p.stage=p.load=0;
   mat.pressure=new Float32Array(MW*MH);
   if(mat.ice){
+    mat.rim=new IceRim(mat);
     mat.packed=new Float32Array(MW*MH);
     mat.relief=new Float32Array(MW*MH);
     mat.pockets=new Float32Array(MW*MH);
@@ -96,7 +98,7 @@ export function resetField(mat){
     const azimuth=Math.atan2(y,x);
     const r=Math.hypot(x/(mat.ice?214:247),y/324);
     const paths=.078*Math.sin(azimuth*7)+.044*Math.sin(azimuth*13)+.036*Math.cos(.086*x+.035*y);
-    mat.front[j*MW+i]=.70+.245*r+paths+mat.noise[j*MW+i]*.004;
+    mat.front[j*MW+i]=.70+.245*r+paths*(mat.ice?smooth(r*2.9):1)+mat.noise[j*MW+i]*.004;
   }
   mat.image=new ImageData(W,H);
   mat.pix=new Uint32Array(mat.image.data.buffer);
@@ -108,7 +110,7 @@ function spread(mat,ratio){
   if(ratio<.71)return;
   const final=mat.tex[4],dst=mat.pix;
   for(let j=65;j<MH-64;j++)for(let i=2;i<MW-2;i++){
-    const f=smooth((ratio-mat.front[j*MW+i])/.086);
+    const f=smooth((ratio-mat.front[j*MW+i])/.086)*(mat.ice?smooth((817-2*j)/48):1);
     if(f<=0)continue;
     const p=j*2*W+i*2;
     for(let t=0;t<4;t++){
@@ -131,7 +133,7 @@ export function probe(mat,x,y){
 // resulting dent is stored in the material, not animated back on pointerup.
 // Intact plates still use the larger original fracture radius.
 function compact(mat,hit,s,c){
-  const {x,y,load,stiff}=hit;
+  const {x,y}=hit.tip||hit,{load,stiff}=hit;
   const {pressure,packed,relief,pieces,grid,noise,pockets,fault,shavings}=mat;
   const radius=hit.punch=Math.min(144,99+13*Math.sqrt(load));
   const l=Math.max(80,(x-radius*1.24)>>1),r=Math.min(281,(x+radius*1.24)>>1);
@@ -198,14 +200,16 @@ function keepPrevious(mat,x,y){
   return pixels;
 }
 export function fracture(mat,hit,ratio){
-  const {x,y,load,plate,stiff}=hit;
+  const {x,y}=hit.tip||hit,{load,plate,stiff}=hit;
   const {ice,tex,grid,pressure,noise,pix}=mat;
   const fatigue=Math.sqrt(Math.min(load,17));
   // The shell channels force farther along an existing break. Plastic matter
   // continues to shear after the surface near the finger is already bare.
   const radius=(ice?137:142)+fatigue*27+ratio*37;
   const a=random(0,TAU),c=Math.cos(a),s=Math.sin(a);
-  hit.angle=a;hit.radius=Math.min(175,radius);hit.before=keepPrevious(mat,x,y);
+  hit.angle=a;hit.radius=Math.min(175,radius);
+  if(!hit.tip)hit.before=keepPrevious(mat,x,y);
+  if(ice)mat.rim.push(hit);
   const globalLoad=1.42*smooth((ratio-.53)/.48);
   const releases=[];
   for(const p of mat.parts){
@@ -213,22 +217,29 @@ export function fracture(mat,hit,ratio){
     const d=Math.hypot(along,across)/radius;
     const work=smooth(1-d*d);
     p.load+=work*(ice?1.31:1.13);
-    if(p===plate)p.load=Math.max(p.load,1.2);
+    if(p===plate&&!hit.tip)p.load=Math.max(p.load,1.2);
     const strength=(p.load+globalLoad)/p.resist;
     const stage=strength>1.012?2:strength>.048?1:0;
     if(stage>p.stage){
-      if(stage===2&&d<1.07)releases.push(p);
+      if(stage===2&&(d<1.07||p.slide))releases.push(p);
       p.stage=stage;
     }
+    if(p.stage===1&&p.slide&&!p.slide.tile)p.slide.tile=separate(mat,p);
   }
   releases.sort((p,q)=>Math.hypot(p.x-x,p.y-y)-Math.hypot(q.x-x,q.y-y));
   hit.tiles=[];
-  for(const p of releases.slice(0,stiff?11:5)){
-    const tile=separate(mat,p);
+  const limit=stiff?11:5;
+  for(let i=0;i<releases.length;i++){
+    const p=releases[i],full=i>=limit;
+    if(full&&!p.slide)continue;
+    const tile=p.slide?.tile||separate(mat,p);
+    if(p.slide&&mat.rim.catchPlate(p,tile,hit))continue;
+    if(full)continue;
+    if(p.slide?.tile){tile.x+=p.slide.ax;tile.y+=p.slide.ay}
     if(tile)hit.tiles.push(tile);
   }
   if(ice)compact(mat,hit,s,c);
-  const wide=ratio>.53,reach=radius+85;
+  const wide=ratio>.53,reach=ice?358:radius+85;
   const left=wide?105:Math.max(105,Math.floor(x-reach)),right=wide?615:Math.min(615,Math.ceil(x+reach));
   const top=wide?mat.top-7:Math.max(mat.top-7,Math.floor(y-reach));
   const bot=wide?mat.bottom:Math.min(mat.bottom,Math.ceil(y+reach));
@@ -242,11 +253,14 @@ export function fracture(mat,hit,ratio){
     const dy=j-y;
     for(let i=left;i<right;i++){
       const k=j*W+i,base=tex[0][k];
-      if((base>>>24)<32)continue;
+      if((base>>>24)<32){
+        if(ice&&base&&mat.rim.force[cellAt(i,j)]>.08)pix[k]=0;
+        continue;
+      }
       const m=cellAt(i,j),p=mat.pieces[grid[m]];
       if(!p||p.stage===0)continue;
-      if(p.stage===1){pix[k]=tex[1][k];continue}
-      const seam=mat.pieces[grid[m-1]]?.stage<2 || mat.pieces[grid[m-MW]]?.stage<2;
+      if(p.stage===1&&!p.slide){pix[k]=tex[1][k];continue}
+      const seam=covered(mat,m-1)||covered(mat,m-MW);
       let col;
       if(ice){
         col=cream(mat,k,m,pressure[m]);
@@ -269,19 +283,24 @@ export function fracture(mat,hit,ratio){
           col=mix(col,mix(center,folded,.68*smooth((f-3.3)/5.1)),exposed);
         }
       }
-      const shadow=mat.pieces[grid[m-2*MW-2]]?.stage<2||mat.pieces[grid[m-4*MW-3]]?.stage<2;
-      const edge=seam?.61:shadow?.80:mat.pieces[grid[m+1]]?.stage<2||mat.pieces[grid[m+MW]]?.stage<2?1.12:1;
+      const shadow=covered(mat,m-2*MW-2)||covered(mat,m-4*MW-3);
+      const edge=seam?.61:shadow?.80:covered(mat,m+1)||covered(mat,m+MW)?1.12:1;
       if(edge!==1)col=tint(col,edge);
-      pix[k]=col;
+      pix[k]=ice?mat.rim.expose(m,col):col;
     }
   }
   if(ratio>.71){
     spread(mat,ratio);mat.base.putImageData(mat.image,0,0);
   }else mat.base.putImageData(mat.image,0,0,left,top,right-left,bot-top+1);
 }
+function covered(mat,m){
+  const p=mat.pieces[mat.grid[m]];
+  return p?.stage<2&&!p.slide;
+}
 // A loaded surface has two stages: a short elastic deflection, then a local
 // loss of stiffness. A press never waits for the previous finger to lift.
 export function deform(mat,g,hit,t,settings){
+  if(hit.tip)return; // The pressure mark is already in the displaced surface.
   const {x,y,stiff,before,radius}=hit,dt=t-hit.time;
   if(mat.ice&&!stiff){
     // A brief compression front runs through the exposed cream. Only
