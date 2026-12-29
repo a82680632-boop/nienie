@@ -1,4 +1,5 @@
-import {PressRim} from './rim.js?v=10';
+import {PressRim} from './rim.js?v=11';
+import {shellStructure,seedShell,shellContact,shardCoverage} from './shell.js?v=11';
 import {W,H,CX,CY,layer,smooth,clamp,random} from './materials.js?v=8';
 const MW=W>>1,MH=H>>1,TAU=2*Math.PI;
 const cellAt=(x,y)=>(y>>1)*MW+(x>>1);
@@ -18,7 +19,7 @@ function tint(c,v){
 // The path cost prevents a smooth radial cut independent of grain direction.
 function partition(mat){
   const grid=new Uint16Array(MW*MH),dist=new Float32Array(grid.length).fill(Infinity);
-  const cost=new Float32Array(grid.length),noise=new Float32Array(grid.length);
+  const cost=new Float32Array(grid.length),noise=mat.structure?.noise||new Float32Array(grid.length);
   const pieces=[null],src=mat.tex[1];
   const tone=k=>src[k]>>>8&255;
   const top=(mat.top>>1)-2,bot=(mat.bottom>>1)+3;
@@ -26,10 +27,13 @@ function partition(mat){
     const k=j*MW+i,p=2*j*W+2*i;
     const gradient=Math.abs(tone(p-2)-tone(p+2))+Math.abs(tone(p-2*W)-tone(p+2*W));
     cost[k]=1+Math.min(54,Math.max(0,gradient-(mat.ice?32:6))*.95);
-    noise[k]=3.7*Math.sin(.12*i+.08*j)+3*Math.sin(j*.16-i*.22)+random(-2,2);
+    if(mat.ice)noise[k]=3.7*Math.sin(.12*i+.08*j)+3*Math.sin(j*.16-i*.22)+random(-2,2);
   }
-  const step=mat.ice?23:17;
-  for(let y=top+1;y<bot;y+=step)for(let x=48;x<MW-47;x+=step){
+  const step=23;
+  if(!mat.ice){
+    seedShell(mat,grid,pieces);
+    for(const p of pieces)if(p)dist[cellAt(p.x,p.y)]=0;
+  }else for(let y=top+1;y<bot;y+=step)for(let x=48;x<MW-47;x+=step){
     const i=Math.min(MW-48,x+Math.floor(random(0,step-2)));
     const j=Math.min(bot-1,y+Math.floor(random(0,step-2)));
     const k=j*MW+i;
@@ -59,21 +63,25 @@ function partition(mat){
 }
 // Loose matter keeps its actual contour and surface markings while airborne.
 function separate(mat,p){
-  const w=p.r-p.l+1,h=p.b-p.t+1;
-  if(w<6||h<6||p.count<43)return;
+  const pad=mat.ice?0:1;
+  const w=p.r-p.l+1+2*pad,h=p.b-p.t+1+2*pad;
+  if(w<6||h<6||p.count<(mat.ice?43:20))return;
   const g=layer(w,h),data=g.createImageData(w,h),pix=new Uint32Array(data.data.buffer);
   for(let j=0;j<h;j++)for(let i=0;i<w;i++){
-    const x=p.l+i,y=p.t+j,m=cellAt(x,y);
-    if(mat.grid[m]!==p.id)continue;
+    const x=p.l+i-pad,y=p.t+j-pad,m=cellAt(x,y);
+    const cover=mat.ice?Number(mat.grid[m]===p.id):shardCoverage(mat.grid,p.id,m,x,y);
+    if(!cover)continue;
     let col=mat.tex[1][y*W+x];
-    if(mat.grid[m-1]!==p.id||mat.grid[m-MW]!==p.id)col=tint(col,1.23);
-    if(mat.grid[m+1]!==p.id||mat.grid[m+MW]!==p.id)col=tint(col,.58);
+    if(mat.grid[m-1]!==p.id||mat.grid[m-MW]!==p.id)col=tint(col,mat.ice?1.23:1.09);
+    if(mat.grid[m+1]!==p.id||mat.grid[m+MW]!==p.id)col=tint(col,mat.ice?.58:.79);
+    if(cover<1)col=(col&0xffffff)|(Math.round((col>>>24)*cover)<<24);
     pix[j*w+i]=col;
   }
   g.putImageData(data,0,0);
-  return {img:g.canvas,x:p.l+w/2,y:p.t+h/2,w,h};
+  return {img:g.canvas,x:p.l-pad+w/2,y:p.t-pad+h/2,w,h};
 }
 export function resetField(mat){
+  if(!mat.ice)mat.structure=shellStructure();
   if(!mat.grid)Object.assign(mat,partition(mat));
   mat.parts=mat.pieces.filter(p=>p&&p.count);
   for(const p of mat.parts)p.stage=p.load=0;
@@ -81,10 +89,10 @@ export function resetField(mat){
   mat.rim=new PressRim(mat);
   mat.packed=new Float32Array(MW*MH);
   mat.relief=new Float32Array(MW*MH);
-  mat.pockets=new Float32Array(MW*MH);
-  mat.fault=new Float32Array(MW*MH);
+  mat.pockets=mat.structure?.pockets||new Float32Array(MW*MH);
+  mat.fault=mat.structure?.fault||new Float32Array(MW*MH);
   mat.shavings=new Float32Array(MW*MH);
-  for(let j=72;j<450;j++)for(let i=61;i<300;i++){
+  if(mat.ice)for(let j=72;j<450;j++)for(let i=61;i<300;i++){
     const m=j*MW+i;
     const shelf=Math.sin(i*.094-j*.156)+Math.sin(i*.157+j*.092)*.54;
     mat.pockets[m]=shelf+.52*Math.sin(j*.33+i*.19)+mat.noise[m]*.061;
@@ -98,7 +106,7 @@ export function resetField(mat){
     const paths=.078*Math.sin(azimuth*7)+.044*Math.sin(azimuth*13)+.036*Math.cos(.086*x+.035*y);
     const n=mat.noise[j*MW+i];
     mat.front[j*MW+i]=mat.ice?.70+.245*r+paths*smooth(r*2.9)+n*.004:
-      .73+.12*Math.min(r,1.36)+.031*Math.sin(.033*x+.042*y)+.019*Math.cos(.052*x-.018*y)+n*.003;
+      .73+.12*Math.min(r,1.36)+.039*mat.fault[j*MW+i]+.018*mat.pockets[j*MW+i]+n*.003;
   }
   mat.image=new ImageData(W,H);
   mat.pix=new Uint32Array(mat.image.data.buffer);
@@ -150,7 +158,9 @@ function compact(mat,hit,s,c){
     if(!mat.ice){
       const floor=packed[m]+=force*(stiff?.51:.81)*(1-packed[m]);
       const rim=smooth((q-.34)/.51)*smooth((1.15-q)/.41);
-      relief[m]=floor*(18+11*clamp(p/8)+pockets[m]*1.9+noise[m]*.25)-5*rim*(1-floor);
+      // The white compresses smoothly. Keep fine cracks in the shell,
+      // without embossing their pattern all over the exposed white.
+      relief[m]=floor*(18+11*clamp(p/8)+fault[m]*.91+pockets[m]*.63+noise[m]*.056)-5*rim*(1-floor);
       continue;
     }
     // The first blow breaks the chocolate, leaving fresh ice underneath.
@@ -204,7 +214,7 @@ function eggFilling(mat,k,m,p){
   if(!floor)return tex[2][k];
   const dx=relief[m+2]-relief[m-2],dy=relief[m+2*MW]-relief[m-2*MW];
   const depth=relief[m],grain=pockets[m],fold=fault[m];
-  const light=clamp(1-.003*depth-.019*(dx+dy)+.0038*noise[m],.63,1.17);
+  const light=clamp(1-.003*depth-.011*dx-.014*dy+.0023*noise[m],.65,1.14);
   const u=Math.round(.48*dx+floor*fold*2.2),v=Math.round(.42*dy-depth*.34);
   const white=tex[2][k+u+v*W],albumen=white>>>24>230?white:tex[2][k];
   const cut=smooth((p-2.04+.24*grain+.042*noise[m]+.19*fold)/.83);
@@ -244,11 +254,13 @@ export function fracture(mat,hit,ratio){
   for(const p of mat.parts){
     const dx=p.x-x,dy=p.y-y,along=(dx*c+dy*s)*.93,across=(dy*c-dx*s)*1.08;
     const d=Math.hypot(along,across)/radius;
-    const work=smooth(1-d*d);
+    const reach=ice?1:.83+.38*(1-p.bond);
+    const work=smooth(1-d*d/(reach*reach));
     p.load+=work*1.31;
     if(p===plate&&!hit.tip)p.load=Math.max(p.load,1.2);
     const strength=(p.load+globalLoad)/p.resist;
     const stage=strength>1.012?2:strength>.048?1:0;
+    if(!ice&&stage===1)p.detail=.18+.82*smooth(strength*1.78);
     if(stage>p.stage){
       if(stage===2&&(d<1.07||p.slide))releases.push(p);
       p.stage=stage;
@@ -268,6 +280,7 @@ export function fracture(mat,hit,ratio){
     if(tile)hit.tiles.push(tile);
   }
   compact(mat,hit,s,c);
+  if(!ice)shellContact(mat);
   const wide=ratio>.53,reach=ice?358:416;
   const left=wide?105:Math.max(105,Math.floor(x-reach)),right=wide?615:Math.min(615,Math.ceil(x+reach));
   const top=wide?mat.top-7:Math.max(mat.top-7,Math.floor(y-reach));
@@ -280,10 +293,25 @@ export function fracture(mat,hit,ratio){
         continue;
       }
       const m=cellAt(i,j),p=mat.pieces[grid[m]];
-      if(!p||p.stage===0)continue;
+      if(!p)continue;
+      if(!ice){
+        const {mask,light}=mat.structure;
+        const a=(i&1)?1:-1,b=(j&1)?MW:-MW;
+        const cover=(9*mask[m]+3*(mask[m+a]+mask[m+b])+mask[m+a+b])/16;
+        const shell=p.stage===1?mix(base,tex[1][k],p.detail):p.stage===0?base:tex[1][k];
+        if(cover===1){pix[k]=shell;continue}
+        const under=mask[m]?tex[2][k]:tint(eggFilling(mat,k,m,pressure[m]),light[m]);
+        const white=mat.rim.expose(m,under);
+        if(!cover){pix[k]=white;continue}
+        const alpha=Math.round((white>>>24)*(1-cover)+(shell>>>24)*cover);
+        const edge=mix(shell,0xffd9eff9,.25);
+        pix[k]=(mix(white,edge,cover)&0xffffff)|(alpha<<24);
+        continue;
+      }
+      if(p.stage===0)continue;
       if(p.stage===1&&!p.slide){pix[k]=tex[1][k];continue}
       const seam=covered(mat,m-1)||covered(mat,m-MW);
-      let col=ice?cream(mat,k,m,pressure[m]):eggFilling(mat,k,m,pressure[m]);
+      let col=cream(mat,k,m,pressure[m]);
       const shadow=covered(mat,m-2*MW-2)||covered(mat,m-4*MW-3);
       const edge=seam?.61:shadow?.80:covered(mat,m+1)||covered(mat,m+MW)?1.12:1;
       if(edge!==1)col=tint(col,edge);

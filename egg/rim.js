@@ -77,7 +77,7 @@ export class PressRim{
       this.cells.push(m);
       // Fracture relief at several scales breaks the advancing edge into
       // uneven crumbs. Pale folds use the same cream as the final pile.
-      this.grain[m]=5*Math.sin(i*.103+j*.086)+4.7*Math.sin(j*.15-i*.054)+
+      this.grain[m]=!mat.ice?mat.structure.grain[m]:5*Math.sin(i*.103+j*.086)+4.7*Math.sin(j*.15-i*.054)+
         2.4*Math.sin(j*.337+i*.248)+1.75*Math.sin(j*.71-i*.413)+.52*mat.noise[m];
       for(let v=y;v<=y+1;v++)for(let u=x;u<=x+1;u++){
         const k=v*W+u;
@@ -136,17 +136,23 @@ export class PressRim{
       if(stress<.042||Math.hypot((cx-x)/rx,(cy-y+(cx-x)*shear)/ry)>=1.18)continue;
       // Rigid flakes rotate independently rather than stretching the shell
       // across the exposed shoulder. Fatigue frees them on later presses.
-      p.load=Math.max(p.load,Math.min(1.4,.13+stress*.43+p.resist*.09));
-      if(dist[m]<-82||stress<.10)continue;
+      const stressGain=this.ice?.43:.71-.52*p.bond;
+      p.load=Math.max(p.load,Math.min(1.4,.13+stress*stressGain+p.resist*.09));
+      // Patches held by membrane only crack. A free lip can lift or
+      // peel farther, with neighbouring fragments moving as a group.
+      const support=this.ice?82:48+46*p.lift;
+      const release=this.ice?.10:.08+.54*p.bond*p.bond;
+      if(dist[m]<-support||stress<release)continue;
       const dx=cx-x,dy=cy-y,length=Math.max(38,Math.hypot(dx,dy));
       const old=p.slide;
-      const travel=clamp((stress-.06)*1.9)*(.64+.23*Math.cos(p.id))*clamp(1+dist[m]/115);
+      const mobility=this.ice?.64+.23*Math.cos(p.id):.28+.66*p.lift;
+      const travel=clamp((stress-.06)*1.9)*mobility*clamp(1+dist[m]/115);
       const outward=travel*(51+grain[m]);
       const u=old?advance(hit.time,old.start):0;
       p.slide={tile:old?.tile,ax:old?old.ax+(old.x-old.ax)*u:0,ay:old?old.ay+(old.y-old.ay)*u:0,
         a:old?old.a+(old.turn-old.a)*u:0,
         x:dx/length*outward,y:dy/length*outward+travel*7,
-        turn:Math.sin(p.id*13)*travel*.71,start:hit.time};
+        turn:(this.ice?Math.sin(p.id*13):p.hinge)*travel*.71,start:hit.time,lift:p.lift};
     }
   }
   // A few broad flakes are carried by the displaced ice. They settle
@@ -155,13 +161,14 @@ export class PressRim{
     if(!tile||p.count<(this.ice?270:134)||!p.slide||this.wedges.length>=12)return false;
     const {x,y}=hit.tip||hit;
     const dx=tile.x-x,dy=tile.y-y,length=Math.max(28,Math.hypot(dx,dy));
-    const reach=41+19*Math.sin(p.id*5);
+    const reach=this.ice?41+19*Math.sin(p.id*5):17+56*p.scatter;
     const sx=clamp(tile.x+reach*dx/length,100,W-100),sy=tile.y+reach*dy/length;
     if(this.height[cell(sx,sy)]<6||
-      this.wedges.some(s=>Math.hypot(s.tile.x+s.x-sx,s.tile.y+s.y-sy)<116))return false;
+      this.wedges.some(s=>Math.hypot(s.tile.x+s.x-sx,s.tile.y+s.y-sy)<
+        (this.ice?116:21+.44*(tile.w+s.tile.w)+38*p.bond)))return false;
     const {ax,ay,a}=p.slide;
     this.wedges.push({tile,ax,ay,a,start:hit.time,x:sx-tile.x,y:sy-tile.y,
-      turn:a+.86*Math.sin(p.id),buried:0});
+      turn:a+.86*(this.ice?Math.sin(p.id):p.hinge),lift:p.lift,buried:0});
     return true;
   }
   // Blend through the thickness of the torn edge. The bar outline only
@@ -253,7 +260,9 @@ export class PressRim{
       g.translate(x+s.ax+(s.x-s.ax)*u,y+s.ay+(s.y-s.ay)*u);
       g.rotate(s.a+(s.turn-s.a)*u);
       g.scale(scale,scale);
-      g.shadowColor='#3b0b07bc';g.shadowBlur=5;g.shadowOffsetX=3;g.shadowOffsetY=5;
+      const rise=this.ice?1:.21+.65*s.lift;
+      g.shadowColor=this.ice?'#3b0b07bc':'#44240789';
+      g.shadowBlur=5*rise;g.shadowOffsetX=3*rise;g.shadowOffsetY=5*rise;
       g.drawImage(img,-w/2,-h/2);
       g.restore();
     };

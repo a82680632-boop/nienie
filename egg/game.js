@@ -1,5 +1,5 @@
 import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js?v=8';
-import {resetField,probe,fracture,deform} from './fracture.js?v=10';
+import {resetField,probe,fracture,deform} from './fracture.js?v=11';
 import {Matter} from './motion.js?v=10';
 import {WebHaptics} from './haptics/index.mjs';
 
