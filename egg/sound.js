@@ -3,7 +3,14 @@
 
 // All takes are the local mono field recordings listed in ../assets/sfx/CREDITS.md.
 const counts = {shell:6, press:5, sand:5, mash:4, oil:4};
-const bank = {}, last = {};
+const bank = {powder:[], pack:[], grains:[]}, last = {};
+// Reuse the dry stretches between bubbles, the muffled first contact and a
+// few crumbs. Cue points are seconds after onset, independent of MP3 padding.
+const iceCuts = {
+  powder:{sand1:.18, sand2:.002, sand3:.002, sand5:.061},
+  pack:{press3:0, press4:.002},
+  grains:{shell1:.108, shell3:.091, shell4:.10}
+};
 for (const key of Object.keys(counts)) bank[key] = [];
 let audio, bus, loading, primed = false;
 let first = -Infinity, lastPress = -Infinity, fingers = 0;
@@ -29,7 +36,12 @@ async function load(key,i) {
     if (!response.ok) return;
     const data = await response.arrayBuffer();
     const buffer = await new Promise((ok,fail) => audio.decodeAudioData(data,ok,fail));
-    bank[key].push({buffer, offset:onset(buffer)});
+    const offset=onset(buffer);
+    bank[key].push({buffer, offset});
+    for (const [name,cuts] of Object.entries(iceCuts)) {
+      const cue=cuts[key+i];
+      if (cue!==undefined) bank[name].push({buffer,offset:offset+cue});
+    }
   } catch { /* A missed download must never block input or trigger a late sound. */ }
 }
 
@@ -98,7 +110,7 @@ function choose(key) {
   const list=bank[key];
   if (!list.length) {
     if (key==='shell') return brittle;
-    return key==='press' || key==='mash' ? pressure : null;
+    return key==='press' || key==='mash' || key==='pack' ? pressure : null;
   }
   let i=Math.floor(Math.random()*list.length);
   if (list.length>1 && list[i]===last[key]) i=(i+1)%list.length;
@@ -130,8 +142,16 @@ function hit(kind,pan=0,power=.75,ice=false) {
     const at=t+delay, duration=Math.min(length,(src.buffer.duration-take.offset)/(rate*speed));
     const v=gain*volume, end=at+duration;
     amp.gain.setValueAtTime(0,at);
-    amp.gain.linearRampToValueAtTime(v,at+.001);
-    amp.gain.setValueAtTime(v,end-Math.min(.092,duration*.38));
+    if (key==='powder') {
+      // Two overlapping scrapes under a single impact. No second attack on release.
+      amp.gain.linearRampToValueAtTime(v,at+.011);
+      amp.gain.linearRampToValueAtTime(v*.67,at+duration*.31);
+      amp.gain.linearRampToValueAtTime(v*.88,at+duration*.45);
+      amp.gain.linearRampToValueAtTime(v*.26,at+duration*.76);
+    } else {
+      amp.gain.linearRampToValueAtTime(v,at+.001);
+      amp.gain.setValueAtTime(v,end-Math.min(.092,duration*.38));
+    }
     amp.gain.linearRampToValueAtTime(0,end);
     src.connect(amp);
     let out=amp;
@@ -152,6 +172,16 @@ function hit(kind,pan=0,power=.75,ice=false) {
   const chips=()=>{
     if (!busy) layer('shell',ice?.15:.23,random(.160,.212),random(1.22,1.45),.055,-1750,random(-.28,.28));
   };
+  if (ice && (kind==='white' || kind==='yolk')) {
+    const dense=kind==='yolk';
+    // The flakes rub together while the scoop is compressed. Cut off before
+    // any suction/release, especially on fast presses into the same dent.
+    layer('pack',dense ? 1.22 : .96,0,.84,.051,dense ? 800 : 1010);
+    layer('powder',dense ? 1.55 : 1.45,.002,dense ? .68 : .78,
+      busy ? .079 : dense ? .125 : .157,dense ? 4350 : 5300);
+    if (!busy) layer('grains',dense ? .48 : .35,random(.014,.028),.77,.069,-1210,random(-.13,.13));
+    return;
+  }
   switch (kind) {
     case 'crack':
     case 'break': {
@@ -169,8 +199,8 @@ function hit(kind,pan=0,power=.75,ice=false) {
       break;
     case 'yolk':
       layer('press',.79,0,.77,.152,1900);
-      layer('sand',ice?.47:1.02,.016,.98,busy ? .16 : .35);
-      if (!busy) layer('oil',ice?.76:.49,.069,.91,.41,4300,-x*.42);
+      layer('sand',1.02,.016,.98,busy ? .16 : .35);
+      if (!busy) layer('oil',.49,.069,.91,.41,4300,-x*.42);
       break;
     case 'finish':
       layer('press',.88,0,.73,.13,1750);

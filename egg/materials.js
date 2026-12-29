@@ -22,7 +22,7 @@ export const flavors={
   ice:{name:'草莓脆皮',ending:'化了',line:'脆皮掉了一桌',top:177,bottom:817}
 };
 export function load(kind){
-  if(kind==='ice')return photo('ice.webp').then(im=>[im]);
+  if(kind==='ice')return Promise.all([photo('ice.webp'),photo('pressed.webp')]);
   return Promise.all([0,1,2,3,4].map(i=>
     photo('../assets/'+(i<3?'egg':kind)+'_s'+i+'.webp')));
 }
@@ -177,7 +177,32 @@ export function materials(kind,images){
     for(let i=1;i<4;i++)if(tex[i][k]>>>24<195)tex[i][k]=tex[i-1][k];
     if(ice&&k>=W*817)tex[4][k]=tex[0][k];
   }
-  return {kind,ice,...flavors[kind],tex,shells,filling,white,edges};
+  const mat={kind,ice,...flavors[kind],tex,shells,filling,white,edges};
+  if(ice){
+    // Register a dry, porous cut surface under the chocolate. The soft
+    // filling and the finished dessert still use their own atlas frames.
+    plane.drawImage(images[1],154,154,412,678);
+    mat.frozen=scoop();
+    mat.crumbs=milkChips(images[1]);
+  }
+  return mat;
+}
+// Only the exposed milk layer sheds these small, opaque crumbs.
+function milkChips(im){
+  return Array.from({length:9},(_,index)=>{
+    const g=layer(42,38);
+    g.beginPath();
+    for(let j=0;j<22;j++){
+      const a=Math.PI*j/11,r=.78+.16*Math.sin(17*j+index)+.06*Math.sin(7*j-index);
+      g.lineTo(21+21*r*Math.cos(a),19+18*r*Math.sin(a));
+    }
+    g.closePath();g.clip();
+    g.drawImage(im,20+index%3*230,45+Math.floor(index/3)*300,58,51,0,0,42,38);
+    const lit=g.createLinearGradient(8,1,26,38);
+    lit.addColorStop(0,'#fff9f0bd');lit.addColorStop(.5,'#ffefed11');lit.addColorStop(.9,'#933e46a6');
+    g.fillStyle=lit;g.fillRect(0,0,42,38);
+    return g.canvas;
+  });
 }
 export function closest(mat,x,y){
   let d=Infinity,px=CX,py=CY;

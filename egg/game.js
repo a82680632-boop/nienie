@@ -1,6 +1,6 @@
-import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js';
-import {resetField,probe,fracture,deform} from './fracture.js';
-import {Matter} from './motion.js';
+import {W,H,CX,CY,layer,clamp,smooth,photo,load,materials,closest,pick} from './materials.js?v=7';
+import {resetField,probe,fracture,deform} from './fracture.js?v=7';
+import {Matter} from './motion.js?v=7';
 import {WebHaptics} from './haptics/index.mjs';
 
 const canvas=document.querySelector('#stage'),g=canvas.getContext('2d',{alpha:false});
@@ -12,7 +12,8 @@ const settings=Object.freeze({
   reduceMotion:quiet,shakeScale:quiet?0:clamp(Number(query.get('shake')??1)),flashes:false,hitStop:false,
   haptics:!quiet&&!query.has('noVibration'),audio:!query.has('mute'),
   fragments:!quiet&&!query.has('noChips'),maxFragments:86,syrup:!query.has('noDrip'),
-  breakMs:25,sinkMs:41,returnMs:175,captionMs:880,swapMs:810,landingMs:695,
+  breakMs:25,sinkMs:41,returnMs:175,creamPressMs:68,creamLiftMs:50,
+  captionMs:880,swapMs:810,landingMs:695,
   minPulseGap:108,wellMs:240,shakeMs:140,flattenMs:330
 });
 const haptics=new WebHaptics(),sound=window.EggSound;
@@ -177,7 +178,7 @@ function draw(){
     if(age>115)p.before=null;
     if(age<285||Number.isFinite(p.up))busy=true;
     const push=smooth(age/58)*(1-smooth((age-54)/160));
-    impulse+=push*(p.stiff?.72:1);
+    if(p.stiff||!round.mat.ice)impulse+=push*(p.stiff?.72:1);
     if(p.stiff&&age<settings.shakeMs){
       const f=age/settings.shakeMs;
       shake+=Math.sin(f*9)*Math.pow(1-f,2)*settings.shakeScale;

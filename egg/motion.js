@@ -1,4 +1,4 @@
-import {W,H,CX,CY,clamp,random,pick,smooth,layer} from './materials.js';
+import {W,H,CX,CY,clamp,random,pick,smooth,layer} from './materials.js?v=7';
 const TAU=Math.PI*2;
 const cast=new WeakMap();
 function underside(img){
@@ -30,7 +30,23 @@ export class Matter{
     arr.push(Object.assign(obj,{img,x,y,w,h,t,a,vx,vy,duration,
       z0:outside?random(58,94):0,lift:slow?4:random(29,tile?75:106),
       tilt:random(2.5,9.6),turn:random(-3.7,3.7),angle:tile?0:random(0,TAU),
-      tile,retain:outside||(!tile&&Math.random()<.31)||Math.random()<.26}));
+      tile,rest:false,crumb:false,retain:outside||(!tile&&Math.random()<.31)||Math.random()<.26}));
+  }
+  crumble(mat,hit){
+    const {x,y,time,punch,angle}=hit;
+    for(let i=0;i<9;i++){
+      const a=angle+TAU*(i+Math.random())/9,r=random(.25,.65)*punch;
+      const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;
+      const k=(py>>1)*(W>>1)+(px>>1);
+      if(!mat.packed[k])continue;
+      const w=random(5,i%3?13:20);
+      this.launch(pick(mat.crumbs),px,py,w,w*random(.64,.94),a,random(64,167),time+random(7,36));
+      const p=this.motes[this.motes.length-1];
+      // Dense flakes shear away and lodge at the lip instead of bouncing
+      // through the air like dry fragments of shell.
+      p.crumb=true;p.duration=random(.112,.198);p.z0=0;p.lift=random(3,10);
+      p.tilt=.52;p.turn*=.18;p.retain=i%3===0;
+    }
   }
   impact(mat,hit,final=false){
     const {x,y,time,kind,stiff,angle,tiles}=hit;
@@ -51,7 +67,9 @@ export class Matter{
         const a=Math.atan2(p.y-y,p.x-x)+random(-.51,.51);
         this.launch(p.img,p.x,p.y,p.w,p.h,a,random(315,815),time+opts.breakMs,true);
       }
-      const n=final?26:stiff?11:kind==='white'?6:5;
+      const cold=mat.ice&&!stiff&&!final;
+      if(cold)this.crumble(mat,hit);
+      const n=cold?0:final?26:stiff?11:kind==='white'?6:5;
       for(let i=0;i<n;i++){
         const a=angle+TAU*(i+Math.random())/n,d=random(10,final?190:80);
         const shards=stiff||final&&i%4===0;
@@ -62,7 +80,7 @@ export class Matter{
       }
     }
     hit.tiles.length=0;
-    if(opts.syrup&&(heavy&&hit.load>1.9||final)){
+    if(opts.syrup&&(final||!mat.ice&&heavy&&hit.load>1.9)){
       const n=final?4:mat.ice?1:2;
       for(let i=0;i<n;i++){
         const a=angle+TAU*i/n;
@@ -86,6 +104,7 @@ export class Matter{
     const arr=this.motes;
     for(let i=arr.length-1;i>=0;i--){
       const p=arr[i],ms=t-p.t;
+      if(p.crumb&&finish>=1){arr.splice(i,1);p.img=null;this.pool.push(p);continue}
       if(ms<0){moving=true;continue}
       const f=ms/(1000*p.duration),u=clamp(f),b=clamp((f-1)/.31);
       const distance=p.duration*(u*(1-.18*u)+.095*b);
@@ -93,7 +112,7 @@ export class Matter{
       const x=p.x+p.vx*distance,y=p.y+p.vy*distance+p.z0*.36*u*u;
       const angle=p.angle+p.turn*(u+.12*b);
       const retreat=1-smooth((f-1)/.34)*(p.retain?0:1);
-      const scale=retreat*(p.tile?1-.49*smooth(u):1);
+      const scale=retreat*(p.tile?1-.49*smooth(u):p.crumb?1-finish:1);
       const w=p.w*scale,h=p.h*scale;
       if(f>=1.34){
         if(!p.retain||x<-60||x>W+60||y<0||y>H){

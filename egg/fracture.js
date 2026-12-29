@@ -1,4 +1,4 @@
-import {W,H,CX,CY,layer,smooth,clamp,random} from './materials.js';
+import {W,H,CX,CY,layer,smooth,clamp,random} from './materials.js?v=7';
 const MW=W>>1,MH=H>>1,TAU=2*Math.PI;
 const cellAt=(x,y)=>(y>>1)*MW+(x>>1);
 const maxDim=372,half=maxDim>>1;
@@ -77,6 +77,19 @@ export function resetField(mat){
   mat.parts=mat.pieces.filter(p=>p&&p.count);
   for(const p of mat.parts)p.stage=p.load=0;
   mat.pressure=new Float32Array(MW*MH);
+  if(mat.ice){
+    mat.packed=new Float32Array(MW*MH);
+    mat.relief=new Float32Array(MW*MH);
+    mat.pockets=new Float32Array(MW*MH);
+    mat.fault=new Float32Array(MW*MH);
+    mat.shavings=new Float32Array(MW*MH);
+    for(let j=72;j<430;j++)for(let i=75;i<285;i++){
+      const m=j*MW+i;
+      const shelf=Math.sin(i*.094-j*.156)+Math.sin(i*.157+j*.092)*.54;
+      mat.pockets[m]=shelf+.52*Math.sin(j*.33+i*.19)+mat.noise[m]*.061;
+      mat.fault[m]=Math.sin(.053*i+.039*j)+.75*Math.sin(.032*i-.064*j)+.33*shelf;
+    }
+  }
   mat.front=new Float32Array(MW*MH).fill(2);
   for(let j=65;j<MH-64;j++)for(let i=1;i<MW-1;i++){
     const x=2*i-CX,y=2*j-CY;
@@ -112,6 +125,69 @@ export function probe(mat,x,y){
   const k=cellAt(x,y),p=mat.pieces[mat.grid[k]],load=mat.pressure[k];
   return {kind:p.stage===0?'crack':p.stage===1?'break':load<(mat.ice?2.12:2.48)?'white':'yolk',
     load,plate:p,stiff:p.stage<2};
+}
+
+// Pressing cold aerated cream collapses the pores under the fingertip. The
+// resulting dent is stored in the material, not animated back on pointerup.
+// Intact plates still use the larger original fracture radius.
+function compact(mat,hit,s,c){
+  const {x,y,load,stiff}=hit;
+  const {pressure,packed,relief,pieces,grid,noise,pockets,fault,shavings}=mat;
+  const radius=hit.punch=Math.min(144,99+13*Math.sqrt(load));
+  const l=Math.max(80,(x-radius*1.24)>>1),r=Math.min(281,(x+radius*1.24)>>1);
+  const t=Math.max(78,(y-radius*1.24)>>1),b=Math.min(408,(y+radius*1.24)>>1);
+  for(let j=t;j<=b;j++)for(let i=l;i<=r;i++){
+    const m=j*MW+i;
+    if(pieces[grid[m]]?.stage!==2)continue;
+    const dx=i*2-x,dy=j*2-y;
+    const a=(c*dx+s*dy)*1.06,v=(c*dy-s*dx)*.97;
+    const q=(a*a+v*v)/(radius*radius)+.008*noise[m]+.058*pockets[m]+.088*fault[m];
+    if(q>=1.15)continue;
+    const force=smooth(1.07-q);
+    const p=pressure[m]+=(stiff?.63:1)*force;
+    // A strike on intact chocolate spends its energy breaking the plate.
+    // Leave the freshly revealed ice exactly as it came out of the mould.
+    if(stiff)continue;
+    // As the floor hardens, fresh pressure shears off the raised shoulder
+    // and compacts the material immediately outside the last imprint.
+    const crush=.83*smooth((1.04-q)/.91);
+    const floor=packed[m]+=crush*(1-packed[m]);
+    const ridge=smooth((q-.41)/.46)*smooth((1.15-q)/.27);
+    // The outside of the thumb pushes up loose curds. A later contact
+    // crumbles those ridges and packs down the flakes that were left there.
+    const loose=smooth((pockets[m]+noise[m]*.08+fault[m]*.39+.26)*1.02);
+    shavings[m]=clamp(shavings[m]*(1-.74*crush)+loose*ridge*.93);
+    const rough=1.35*pockets[m]+.29*noise[m];
+    const travel=24*floor+11*Math.min(1,p*.12);
+    relief[m]=travel+rough*floor-4*ridge*(1-floor)-6*shavings[m];
+  }
+}
+function cream(mat,k,m,p){
+  const {tex,packed,relief,pockets,noise,frozen}=mat;
+  const crush=packed[m];
+  if(crush===0)return tex[2][k];
+  const rough=pockets[m],height=relief[m];
+  // Normals and small changes in sampling depth are derived from the local
+  // compaction field. An already crushed piece never slides on a remote tap.
+  const dx=relief[m+2]-relief[m-2],dy=relief[m+2*MW]-relief[m-2*MW];
+  const u=Math.round(dx*.41+rough*crush);
+  const v=Math.round(-height*.27+dy*.43-p*.45);
+  const n=k+u+W*v;
+  const texture=frozen[n]>>>24>190?frozen[n]:frozen[k];
+  const light=clamp(1-.0017*height-.017*(dx+dy)+.003*noise[m],.68,1.15);
+  let dry=mix(tex[2][k],tint(texture,light),smooth((crush-.02)/.91));
+  const shavings=mat.shavings[m];
+  if(shavings>.03){
+    const flake=frozen[(k%W)+W*(186+((k/W|0)%164))];
+    dry=mix(dry,tint(flake,1.06),shavings*.9);
+  }
+  // Fruit lives in a few seams. The rest stays opaque and granular even
+  // when the same spot is pressed repeatedly. No puddle until the finish.
+  if(p<3.05)return dry;
+  const fruit=tex[3][k],red=(fruit&255)-(fruit>>>8&255);
+  const amount=smooth((p-4.32+rough*.76)/2.15);
+  const seam=smooth((red-60)/82)*smooth((rough+.10+Math.min(1,p*.065))/.84);
+  return mix(dry,fruit,seam*amount*.90);
 }
 function keepPrevious(mat,x,y){
   const pixels=new Uint32Array(maxDim*maxDim);
@@ -151,13 +227,17 @@ export function fracture(mat,hit,ratio){
     const tile=separate(mat,p);
     if(tile)hit.tiles.push(tile);
   }
+  if(ice)compact(mat,hit,s,c);
   const wide=ratio>.53,reach=radius+85;
   const left=wide?105:Math.max(105,Math.floor(x-reach)),right=wide?615:Math.min(615,Math.ceil(x+reach));
   const top=wide?mat.top-7:Math.max(mat.top-7,Math.floor(y-reach));
   const bot=wide?mat.bottom:Math.min(mat.bottom,Math.ceil(y+reach));
-  const stepX=new Float32Array(W),stepY=new Float32Array(H);
-  for(let i=left;i<right;i++)stepX[i]=Math.cos(.028*i+load)*9-12*s;
-  for(let j=top;j<=bot;j++)stepY[j]=Math.sin(.021*j+load)*13-11*c;
+  let stepX,stepY;
+  if(!ice){
+    stepX=new Float32Array(W);stepY=new Float32Array(H);
+    for(let i=left;i<right;i++)stepX[i]=Math.cos(.028*i+load)*9-12*s;
+    for(let j=top;j<=bot;j++)stepY[j]=Math.sin(.021*j+load)*13-11*c;
+  }
   for(let j=top;j<=bot;j++){
     const dy=j-y;
     for(let i=left;i<right;i++){
@@ -166,24 +246,28 @@ export function fracture(mat,hit,ratio){
       const m=cellAt(i,j),p=mat.pieces[grid[m]];
       if(!p||p.stage===0)continue;
       if(p.stage===1){pix[k]=tex[1][k];continue}
-      const dx=i-x,rough=noise[m],u=(dx*c+dy*s)*.92,v=(dy*c-dx*s)*1.09;
-      const dsq=(u*u+v*v)/(radius*radius);
-      const influence=smooth(1.08-dsq+.012*rough);
-      if(!(i&1)&&!(j&1))pressure[m]+=1.09*influence;
-      const f=pressure[m]+globalLoad*1.18;
-      const exposed=smooth((f-(ice?1.55:1.98)+rough*.042)/.78);
       const seam=mat.pieces[grid[m-1]]?.stage<2 || mat.pieces[grid[m-MW]]?.stage<2;
-      let col=tex[2][k];
-      if(exposed>0){
-        // Irreversible lateral flow, strongest in the soft core. Sample the
-        // interior on a separate coordinate field so shell edges stay put.
-        const plastic=smooth((f-2)/4);
-        const sx=i+Math.round(plastic*(stepY[j]-dx*.05));
-        const sy=j+Math.round(plastic*(stepX[i]-dy*.04));
-        const offset=sy*W+sx;
-        const center=tex[3][offset]>>>24>200?tex[3][offset]:tex[3][k];
-        const folded=tex[4][offset]>>>24>190?tex[4][offset]:center;
-        col=mix(col,mix(center,folded,.68*smooth((f-3.3)/5.1)),exposed);
+      let col;
+      if(ice){
+        col=cream(mat,k,m,pressure[m]);
+      }else{
+        const dx=i-x,rough=noise[m],u=(dx*c+dy*s)*.92,v=(dy*c-dx*s)*1.09;
+        const dsq=(u*u+v*v)/(radius*radius);
+        const influence=smooth(1.08-dsq+.012*rough);
+        if(!(i&1)&&!(j&1))pressure[m]+=1.09*influence;
+        const f=pressure[m]+globalLoad*1.18;
+        const exposed=smooth((f-1.98+rough*.042)/.78);
+        col=tex[2][k];
+        if(exposed>0){
+          // The softer egg filling can still flow laterally.
+          const plastic=smooth((f-2)/4);
+          const sx=i+Math.round(plastic*(stepY[j]-dx*.05));
+          const sy=j+Math.round(plastic*(stepX[i]-dy*.04));
+          const offset=sy*W+sx;
+          const center=tex[3][offset]>>>24>200?tex[3][offset]:tex[3][k];
+          const folded=tex[4][offset]>>>24>190?tex[4][offset]:center;
+          col=mix(col,mix(center,folded,.68*smooth((f-3.3)/5.1)),exposed);
+        }
       }
       const shadow=mat.pieces[grid[m-2*MW-2]]?.stage<2||mat.pieces[grid[m-4*MW-3]]?.stage<2;
       const edge=seam?.61:shadow?.80:mat.pieces[grid[m+1]]?.stage<2||mat.pieces[grid[m+MW]]?.stage<2?1.12:1;
@@ -199,6 +283,33 @@ export function fracture(mat,hit,ratio){
 // loss of stiffness. A press never waits for the previous finger to lift.
 export function deform(mat,g,hit,t,settings){
   const {x,y,stiff,before,radius}=hit,dt=t-hit.time;
+  if(mat.ice&&!stiff){
+    // A brief compression front runs through the exposed cream. Only
+    // contact shading lifts when the finger goes up. The dent is permanent.
+    const release=smooth((t-Math.max(hit.time+62,hit.up))/settings.creamLiftMs);
+    if(release>=1||settings.reduceMotion)return;
+    const u=clamp(dt/settings.creamPressMs);
+    const push=(1-release)*(.055+.14*Math.sin(Math.PI*u));
+    const x0=x-half,y0=y-half,inv=1/(hit.punch*hit.punch);
+    for(let j=0;j<maxDim;j++){
+      const dy=j-half,o=(j+y0)*W+x0;
+      for(let i=0;i<maxDim;i++){
+        const dx=i-half,d=(dx*dx+dy*dy)*inv;
+        const k=j*maxDim+i,m=o+i,col=mat.pix[m];
+        if(d>=1||col>>>24<120){warped[k]=col;continue}
+        const q=cellAt(i+x0,j+y0);
+        const blend=u<1?smooth((u-.44*d+mat.pockets[q]*.076)*2.3):1;
+        // Project loose fragments downward until each sticks to the newly
+        // compressed floor. No restoring spring on the way back up.
+        const drop=Math.round((1-d)*blend*(6+2.5*mat.fault[q]));
+        const first=before?.[k-maxDim*drop];
+        const c=blend<1&&first>>>24>125?mix(first,col,blend):col;
+        warped[k]=tint(c,1-push*(1-d));
+      }
+    }
+    g.putImageData(view,x0,y0);
+    return;
+  }
   const snap=stiff?settings.breakMs:0;
   const release=smooth((dt-snap)/settings.sinkMs);
   const recovered=smooth((dt-Math.max(83,hit.up-hit.time))/settings.returnMs);
